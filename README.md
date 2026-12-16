@@ -18,6 +18,7 @@ An x86 kernel mainly written in C and Assembly.
 - v0.2 — Keyboard Input
 - v0.2.5 — basic shell with commands
 - v0.2.6 - more commands and bug fixes
+- v0.2.7 - Memory management, open fonts
   
 
 ## Goals
