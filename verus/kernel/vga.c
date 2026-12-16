@@ -1,5 +1,6 @@
 #include "vga.h"
 #include "io.h"
+#include "fb.h"
 
 #define VGA_WIDTH 80
 #define VGA_HEIGHT 25
@@ -23,7 +24,10 @@ static void vga_update_cursor(void) {
     outb(0x3D5, (unsigned char)((cursor_pos >> 8) & 0xFF));
 }
 
+
 void vga_clear(void) {
+    if (fb_active()) { fb_clear(); return; }          // NEW
+
     unsigned short *vga = VGA_MEMORY;
     for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) {
         vga[i] = (color << 8) | ' ';
@@ -34,6 +38,8 @@ void vga_clear(void) {
 }
 
 void vga_set_color(unsigned char new_color) {
+    if (fb_active()) { fb_set_color(new_color); return; }   // NEW
+
     unsigned short *vga = VGA_MEMORY;
     color = new_color;
     for (int i = 0; i < VGA_WIDTH * VGA_HEIGHT; i++) {
@@ -53,6 +59,8 @@ static void vga_scroll(void) {
 }
 
 void vga_putchar(char c) {
+    if (fb_active()) { fb_putchar(c); return; }       // NEW
+
     unsigned short *vga = VGA_MEMORY;
 
     if (c == '\n') {
