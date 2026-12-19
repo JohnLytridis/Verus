@@ -1,6 +1,7 @@
 # build output
 *.o
 *.bin
+*.d
 
 # editor and tooling
 compile_commands.json
