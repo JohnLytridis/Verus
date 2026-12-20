@@ -20,6 +20,8 @@ void kmain(uint64_t magic, uint64_t mbi) {
 
     mem_init(magic, mbi);                  /* basic Multiboot memory numbers for the `meminfo` command */
     int pmm_rc = pmm_init(magic, mbi);     /* page allocator: needs the Multiboot memory map */
+    serial_print(pmm_rc == PMM_OK ? "[verus] page allocator ready\n"
+                                  : "[verus] WARNING: page allocator init failed\n");
 
     /* Graphics first, so the framebuffer is known before the heap takes any memory:
      * use the mode GRUB set up if there is one, otherwise program the QEMU/Bochs card. */

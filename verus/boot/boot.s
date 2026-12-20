@@ -44,6 +44,8 @@ stack_top:
 
 mbi_save:
     .skip 4                           # physical address of the MB2 info structure
+magic_save:
+    .skip 4                           # Multiboot2 magic from EAX at kernel entry
 
 # ---------- 32-bit entry: build long mode ----------
 .section .text
@@ -53,6 +55,8 @@ mbi_save:
 _start:
     cli
     cld
+    movl %eax, %esi                   # EAX = Multiboot2 magic; stash it (rep stosb
+                                      # clobbers EAX, and .bss is not writable yet)
 
     # Kernel stack lives in .bss, 16-byte aligned.
     movl $stack_top, %esp
@@ -67,8 +71,9 @@ _start:
     xorl %eax, %eax
     rep stosb
 
-    # Save the Multiboot2 info pointer (EBX) for the 64-bit handoff.
-    # The slot itself is in .bss, so this must happen after zeroing.
+    # Save the Multiboot2 magic (EAX) and info pointer (EBX) for the 64-bit
+    # handoff.  The slots live in .bss, so this must happen after zeroing.
+    movl %esi, magic_save
     movl %ebx, mbi_save
 
     # Build identity page tables: first 4 GiB in 2 MiB pages.
@@ -148,9 +153,12 @@ long_mode_entry:
     andq $-16, %rsp
     xorl %ebp, %ebp
 
-    # RDI = physical address of the Multiboot2 info structure (zero-extended).
-    movq $mbi_save, %rax
+    # kmain(uint64_t magic, uint64_t mbi): SysV args are RDI = magic,
+    # RSI = info pointer (both zero-extended to 64 bits).
+    movq $magic_save, %rax
     movl (%rax), %edi
+    movq $mbi_save, %rax
+    movl (%rax), %esi
 
     call kmain
 
