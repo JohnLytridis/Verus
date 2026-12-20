@@ -79,9 +79,23 @@ _start:
     orl  $0x003, %eax                 # present | writable
     movl %eax, pml4
 
+    # PDPT[0..3] -> the four PDs (each PD maps 1 GiB via 512 x 2 MiB entries),
+    # covering the full first 4 GiB.
     movl $pd, %eax
     orl  $0x003, %eax
     movl %eax, pdpt
+    movl $pd, %eax
+    addl $4096, %eax
+    orl  $0x003, %eax
+    movl %eax, pdpt+8
+    movl $pd, %eax
+    addl $8192, %eax
+    orl  $0x003, %eax
+    movl %eax, pdpt+16
+    movl $pd, %eax
+    addl $12288, %eax
+    orl  $0x003, %eax
+    movl %eax, pdpt+24
 
     movl $pd, %edi
     xorl %edx, %edx                   # entry value = address of this 2 MiB page

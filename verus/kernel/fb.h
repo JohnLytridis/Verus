@@ -9,9 +9,7 @@
 
 typedef unsigned char glyphs_t[256][GLYPH_H];
 
-typedef multiboot_info_t mb_info_t;     /* kept for older code; see multiboot.h */
-
-int  fb_init(mb_info_t *mbi);
+int  fb_init(const mb2_info_t *mb2);
 int  fb_active(void);
 void fb_clear(void);
 void fb_putchar(char c);

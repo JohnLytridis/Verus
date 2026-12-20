@@ -113,11 +113,11 @@ int fb_init_bga(void) {
     return -1;
 }
 
-int fb_init(mb_info_t *mbi) {
-    if (!(mbi->flags & (1 << 12)) || mbi->fb_type != 1 || mbi->fb_bpp != 32)
+int fb_init(const mb2_info_t *mb2) {
+    if (!mb2 || !mb2->has_fb || mb2->fb_type != 1 || mb2->fb_bpp != 32)
         return -1;
-    fb = (uint8_t *)(uintptr_t)mbi->fb_addr;
-    pitch = mbi->fb_pitch; fb_w = mbi->fb_width; fb_h = mbi->fb_height;
+    fb = (uint8_t *)(uintptr_t)mb2->fb_addr;
+    pitch = mb2->fb_pitch; fb_w = mb2->fb_width; fb_h = mb2->fb_height;
     set_grid();
     return 0;
 }
