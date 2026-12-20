@@ -104,7 +104,7 @@ int fb_init_bga(void) {
         bga_write(4, 0x41);                            // enable + linear framebuffer
         if (bga_read(1) != w || bga_read(2) != h) continue;   // card refused this mode
 
-        fb = (uint8_t *)base;
+        fb = (uint8_t *)(uintptr_t)base;
         pitch = w * 4;
         fb_w = w; fb_h = h;
         set_grid();
@@ -116,15 +116,15 @@ int fb_init_bga(void) {
 int fb_init(mb_info_t *mbi) {
     if (!(mbi->flags & (1 << 12)) || mbi->fb_type != 1 || mbi->fb_bpp != 32)
         return -1;
-    fb = (uint8_t *)(uint32_t)mbi->fb_addr;
+    fb = (uint8_t *)(uintptr_t)mbi->fb_addr;
     pitch = mbi->fb_pitch; fb_w = mbi->fb_width; fb_h = mbi->fb_height;
     set_grid();
     return 0;
 }
 
 int fb_active(void) { return fb != 0; }
-uint32_t fb_base(void)  { return (uint32_t)fb; }
-uint32_t fb_bytes(void) { return fb ? pitch * fb_h : 0; }
+uint64_t fb_base(void)  { return (uint64_t)(uintptr_t)fb; }
+uint64_t fb_bytes(void) { return fb ? (uint64_t)pitch * fb_h : 0; }
 
 static void draw_glyph(uint32_t col, uint32_t row, unsigned char c, int f, int b) {
     const unsigned char *g = current_font[c];

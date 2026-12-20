@@ -51,14 +51,14 @@ static inline uint32_t need_for(size_t req) { return align_up((uint32_t)req + CA
 
 static inline uint32_t blk_sum(const block_t *b) {
     return b->magic ^ (b->size * 0x9E3779B1u) ^ (b->req * 0x85EBCA6Bu) ^ b->caller ^ b->seq
-         ^ (uint32_t)b ^ 0xA5A5A5A5u;
+         ^ (uint32_t)(uintptr_t)b ^ 0xA5A5A5A5u;
 }
 static inline void blk_seal(block_t *b) { b->check = blk_sum(b); }
 static inline int  blk_ok(const block_t *b) {
     return (b->magic == BLK_USED || b->magic == BLK_FREE) && b->check == blk_sum(b);
 }
 
-static inline uint32_t canary_val(const block_t *b) { return ((uint32_t)b * 2654435761u) ^ 0xC0DEFACEu; }
+static inline uint32_t canary_val(const block_t *b) { return ((uint32_t)(uintptr_t)b * 2654435761u) ^ 0xC0DEFACEu; }
 static void canary_write(block_t *b) { uint32_t v = canary_val(b); memcpy(payload(b) + b->req, &v, 4); }
 static int  canary_ok(block_t *b)    { uint32_t v; memcpy(&v, payload(b) + b->req, 4); return v == canary_val(b); }
 
@@ -84,7 +84,7 @@ static void put_dec(uint32_t v) {
 
 static void heap_error(const char *msg, const void *ptr) {
     n_err++;
-    if (!quiet) { vga_print("heap: "); vga_print(msg); vga_print(" at "); put_hex((uint32_t)ptr); vga_putchar('\n'); }
+    if (!quiet) { vga_print("heap: "); vga_print(msg); vga_print(" at "); put_hex((uint32_t)(uintptr_t)ptr); vga_putchar('\n'); }
 }
 
 static void heap_corrupt(const char *msg, const void *ptr) {
@@ -120,7 +120,7 @@ static void list_remove(block_t *b) {
 static int can_merge(block_t *a, block_t *b) {
     return a && b && a->next == b && a->magic == BLK_FREE && b->magic == BLK_FREE
         && payload(a) + a->size == (uint8_t *)b
-        && region_of((uint32_t)a) == region_of((uint32_t)b);
+        && region_of((uint32_t)(uintptr_t)a) == region_of((uint32_t)(uintptr_t)b);
 }
 
 static void merge(block_t *a, block_t *b) {       /* absorb b into a */
@@ -155,7 +155,7 @@ static block_t *split(block_t *b, uint32_t need) {
 
 /* ---- regions ------------------------------------------------------------ */
 static void add_region(void *mem, uint32_t pages) {
-    regions[nregions].base = (uint32_t)mem;
+    regions[nregions].base = (uint32_t)(uintptr_t)mem;
     regions[nregions].pages = pages;
     nregions++;
     heap_pages += pages;
@@ -189,7 +189,7 @@ int heap_init(void) {
     if (pmm_ready()) {
         for (uint32_t pages = HEAP_INITIAL_PAGES; pages >= 4; pages /= 2) {
             void *mem = pmm_alloc_contiguous(pages);
-            if (mem) { initial_base = (uint32_t)mem; add_region(mem, pages); rc = 0; break; }
+            if (mem) { initial_base = (uint32_t)(uintptr_t)mem; add_region(mem, pages); rc = 0; break; }
         }
     }
     irq_restore(f);
@@ -200,10 +200,10 @@ int heap_init(void) {
 
 /* A free-list walk must trust every pointer it follows; verify before using. */
 static int block_sane(block_t *b) {
-    int r = region_of((uint32_t)b);
-    return r >= 0 && (uint32_t)b + HDR <= region_end(r) && blk_ok(b)
+    int r = region_of((uint32_t)(uintptr_t)b);
+    return r >= 0 && (uint32_t)(uintptr_t)b + HDR <= region_end(r) && blk_ok(b)
         && b->size >= MIN_PAYLOAD && (b->size & (ALIGN - 1)) == 0
-        && (uint32_t)payload(b) + b->size <= region_end(r);
+        && (uint32_t)(uintptr_t)payload(b) + b->size <= region_end(r);
 }
 
 static block_t *find_fit(uint32_t need) {
@@ -242,7 +242,7 @@ static void *alloc_locked(size_t n, uint32_t caller, int fill) {
 
 void *kmalloc(size_t n) {
     uint32_t f = irq_save();
-    void *p = alloc_locked(n, (uint32_t)__builtin_return_address(0), 1);
+    void *p = alloc_locked(n, (uint32_t)(uintptr_t)__builtin_return_address(0), 1);
     irq_restore(f);
     return p;
 }
@@ -251,14 +251,14 @@ void *kcalloc(size_t count, size_t size) {
     if (size && count > MAX_REQUEST / size) return NULL;      /* count*size would overflow */
     size_t n = count * size;
     uint32_t f = irq_save();
-    void *p = alloc_locked(n, (uint32_t)__builtin_return_address(0), 0);
+    void *p = alloc_locked(n, (uint32_t)(uintptr_t)__builtin_return_address(0), 0);
     irq_restore(f);
     if (p) memset(p, 0, n);
     return p;
 }
 
 void *kmemalign(size_t align, size_t n) {
-    uint32_t caller = (uint32_t)__builtin_return_address(0);
+    uint32_t caller = (uint32_t)(uintptr_t)__builtin_return_address(0);
     if (align & (align - 1)) return NULL;                     /* not a power of two */
     if (align > (1u << 20)) return NULL;
     uint32_t f = irq_save();
@@ -272,13 +272,13 @@ void *kmemalign(size_t align, size_t n) {
             for (block_t *b = head; b; b = b->next) {
                 if (!block_sane(b)) { heap_corrupt("damaged block header in the block list", b); break; }
                 if (b->magic != BLK_FREE) continue;
-                uint32_t ps = (uint32_t)payload(b);
+                uint32_t ps = (uint32_t)(uintptr_t)payload(b);
                 uint32_t p = align_up(ps, (uint32_t)align);
                 uint32_t lead = p - ps;
                 while (lead != 0 && lead < HDR + MIN_PAYLOAD) { p += (uint32_t)align; lead = p - ps; }
                 if (b->size < lead + need) continue;
                 if (lead) {                      /* carve a free block in front, aligned block behind it */
-                    block_t *u = (block_t *)(p - HDR);
+                    block_t *u = (block_t *)(uintptr_t)(p - HDR);
                     u->magic = BLK_FREE;
                     u->size  = b->size - lead;
                     u->req = u->caller = u->seq = 0;
@@ -305,11 +305,11 @@ void *kmemalign(size_t align, size_t n) {
 
 /* Validate a pointer handed to kfree/krealloc; reports and returns NULL if it is bad. */
 static block_t *checked_used_block(void *p) {
-    if ((uint32_t)p & (ALIGN - 1)) { heap_error("pointer is misaligned, not from kmalloc", p); return NULL; }
-    int r = region_of((uint32_t)p);
-    if (r < 0 || (uint32_t)p < regions[r].base + HDR) { heap_error("pointer is outside the heap", p); return NULL; }
+    if ((uint32_t)(uintptr_t)p & (ALIGN - 1)) { heap_error("pointer is misaligned, not from kmalloc", p); return NULL; }
+    int r = region_of((uint32_t)(uintptr_t)p);
+    if (r < 0 || (uint32_t)(uintptr_t)p < regions[r].base + HDR) { heap_error("pointer is outside the heap", p); return NULL; }
     block_t *b = hdr_of(p);
-    if (!blk_ok(b) || (uint32_t)payload(b) + b->size > region_end(r) || b->size < MIN_PAYLOAD) {
+    if (!blk_ok(b) || (uint32_t)(uintptr_t)payload(b) + b->size > region_end(r) || b->size < MIN_PAYLOAD) {
         heap_error("bad pointer (damaged header, underflow, or not from kmalloc)", p);
         return NULL;
     }
@@ -350,7 +350,7 @@ static int grow_in_place(block_t *b, uint32_t need, size_t n) {
     block_t *nx = b->next;
     if (!nx || nx->magic != BLK_FREE || !block_sane(nx)) return 0;
     if (payload(b) + b->size != (uint8_t *)nx) return 0;                 /* not directly behind b */
-    if (region_of((uint32_t)b) != region_of((uint32_t)nx)) return 0;
+    if (region_of((uint32_t)(uintptr_t)b) != region_of((uint32_t)(uintptr_t)nx)) return 0;
     if (b->size + HDR + nx->size < need) return 0;                        /* still too small */
 
     uint32_t old = b->size;
@@ -368,7 +368,7 @@ static int grow_in_place(block_t *b, uint32_t need, size_t n) {
 }
 
 void *krealloc(void *p, size_t n) {
-    uint32_t caller = (uint32_t)__builtin_return_address(0);
+    uint32_t caller = (uint32_t)(uintptr_t)__builtin_return_address(0);
     if (!p) { uint32_t f = irq_save(); void *r = alloc_locked(n, caller, 1); irq_restore(f); return r; }
     if (n == 0) { kfree(p); return NULL; }
     if (n > MAX_REQUEST) return NULL;
@@ -424,15 +424,15 @@ int heap_check(int verbose) {
     uint32_t f = irq_save();
     int bad = 0;
 #define PROBLEM(msg, ptr) do { bad++; if (verbose) { \
-        vga_print("  check: "); vga_print(msg); vga_print(" at "); put_hex((uint32_t)(ptr)); vga_putchar('\n'); } } while (0)
+        vga_print("  check: "); vga_print(msg); vga_print(" at "); put_hex((uint32_t)(uintptr_t)(ptr)); vga_putchar('\n'); } } while (0)
 
     size_t used_sum = 0, bytes = 0;
     block_t *prev = NULL;
     for (block_t *b = head; b; b = b->next) {
-        int r = region_of((uint32_t)b);
-        if (r < 0 || (uint32_t)b + HDR > region_end(r)) { PROBLEM("block outside the heap regions", b); break; }
+        int r = region_of((uint32_t)(uintptr_t)b);
+        if (r < 0 || (uint32_t)(uintptr_t)b + HDR > region_end(r)) { PROBLEM("block outside the heap regions", b); break; }
         if (!blk_ok(b))                                  { PROBLEM("header checksum mismatch", b); break; }
-        if (b->size < MIN_PAYLOAD || (b->size & (ALIGN - 1)) || (uint32_t)payload(b) + b->size > region_end(r)) {
+        if (b->size < MIN_PAYLOAD || (b->size & (ALIGN - 1)) || (uint32_t)(uintptr_t)payload(b) + b->size > region_end(r)) {
             PROBLEM("bad block size", b); break;
         }
         if (b->prev != prev) PROBLEM("prev link mismatch", b);
@@ -458,12 +458,12 @@ size_t heap_trim(void) {
     size_t released = 0;
     for (int i = 0; i < nregions; ) {
         if (regions[i].base == initial_base) { i++; continue; }   /* keep the boot-time region */
-        block_t *b = (block_t *)regions[i].base;
+        block_t *b = (block_t *)(uintptr_t)regions[i].base;
         uint32_t bytes = regions[i].pages * PAGE_SIZE;
         if (blk_ok(b) && b->magic == BLK_FREE && b->size + HDR == bytes) {
             list_remove(b);
             b->magic = 0; b->check = 0;
-            if (pmm_free_contiguous((void *)regions[i].base, regions[i].pages) != 0) {
+            if (pmm_free_contiguous((void *)(uintptr_t)regions[i].base, regions[i].pages) != 0) {
                 heap_error("could not return a heap region to the page allocator", b);
                 i++; continue;
             }
@@ -485,7 +485,7 @@ void heap_dump_leaks(int max) {
         if (b->magic != BLK_USED) continue;
         live++;
         if (shown < max) {
-            vga_print("  "); put_hex((uint32_t)payload(b));
+            vga_print("  "); put_hex((uint32_t)(uintptr_t)payload(b));
             vga_print("  "); put_dec(b->req);
             vga_print(" bytes  #"); put_dec(b->seq);
             vga_print("  from "); put_hex(b->caller); vga_putchar('\n');

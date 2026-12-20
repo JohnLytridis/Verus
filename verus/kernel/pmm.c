@@ -190,7 +190,7 @@ void *pmm_alloc_range(size_t pages, size_t align_pages, uint32_t min_addr, uint3
         free_cnt -= (uint32_t)pages;
         if (start == hint) hint = start + (uint32_t)pages;
         n_alloc++;
-        result = (void *)(start << PAGE_SHIFT);
+        result = (void *)(uintptr_t)(start << PAGE_SHIFT);
     } else {
         n_fail++;
     }
@@ -218,14 +218,14 @@ static int range_freeable(uint32_t first, uint32_t n) {
 }
 
 int pmm_free_contiguous(void *first_page, size_t pages) {
-    uint32_t addr = (uint32_t)first_page;
+    uint32_t addr = (uint32_t)(uintptr_t)first_page;
     uint32_t f = irq_save();
     int rc = -1;
     if (ready && pages <= MAX_PAGES && (addr & (PAGE_SIZE - 1)) == 0 && range_freeable(addr >> PAGE_SHIFT, (uint32_t)pages)) {
         uint32_t first = addr >> PAGE_SHIFT;
         for (uint32_t i = 0; i < pages; i++) {
 #if PMM_POISON
-            memset((void *)((first + i) << PAGE_SHIFT), 0xDD, PAGE_SIZE);
+            memset((void *)(uintptr_t)((first + i) << PAGE_SHIFT), 0xDD, PAGE_SIZE);
 #endif
             bit_clr(used_map, first + i);
         }

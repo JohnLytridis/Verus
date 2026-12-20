@@ -103,14 +103,14 @@ static void idt_set_gate(int num, unsigned int base, unsigned short sel, unsigne
     idt[num].flags = flags;
 }
 
-extern void idt_load(unsigned int);
+extern void idt_load(uintptr_t);
 extern unsigned int isr_stub_table[];
 extern void irq0_handler(void);
 extern void irq1_handler(void);
 
 void idt_init(void) {
     idtp.limit = (sizeof(struct idt_entry) * IDT_ENTRIES) - 1;
-    idtp.base = (unsigned int)&idt;
+    idtp.base = (uintptr_t)&idt;
 
     for (int i = 0; i < IDT_ENTRIES; i++) {
         idt_set_gate(i, 0, 0, 0);
@@ -122,8 +122,8 @@ void idt_init(void) {
     }
 
     /* Hardware interrupts */
-    idt_set_gate(32, (unsigned int)irq0_handler, 0x08, 0x8E);  /* timer */
-    idt_set_gate(33, (unsigned int)irq1_handler, 0x08, 0x8E);  /* keyboard */
+    idt_set_gate(32, (uintptr_t)irq0_handler, 0x08, 0x8E);  /* timer */
+    idt_set_gate(33, (uintptr_t)irq1_handler, 0x08, 0x8E);  /* keyboard */
 
-    idt_load((unsigned int)&idtp);
+    idt_load((uintptr_t)&idtp);
 }

@@ -21,7 +21,7 @@ const char *fb_font_name(int i);
 int         fb_font_set(int i);
 int         fb_font_current(void);
 int fb_init_bga(void);
-uint32_t fb_base(void);            /* framebuffer address, 0 if none */
-uint32_t fb_bytes(void);           /* size of the framebuffer in bytes */
+uint64_t fb_base(void);            /* framebuffer address, 0 if none */
+uint64_t fb_bytes(void);           /* size of the framebuffer in bytes */
 
 #endif
