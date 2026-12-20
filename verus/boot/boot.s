@@ -158,38 +158,79 @@ gdt64_end:
 
 gdt64_ptr:
     .short gdt64_end - gdt64 - 1      # limit (16 bits)
-    .long gdt64                       # base  (32 bits; kernel is below 4 GiB)
+    .quad gdt64                       # base (64-bit LGDT descriptor)
 
-# ---------- Interrupt stubs ----------
-# NOTE: still the old 32-bit stubs; the 64-bit ISR rework replaces this
-# whole block (16-byte IDT gates, 15-GPR push frame, iretq).
-.code32
+# ---------- Interrupt stubs (64-bit) ----------
+.code64
 
+# void idt_load(void *idtr): the pointer arrives in RDI (SysV ABI).
 .global idt_load
 idt_load:
-    mov 4(%esp), %eax
-    lidt (%eax)
+    lidt (%rdi)
     ret
+
+# C frame, low -> high:
+#   [r15 r14 r13 r12 r11 r10 r9 r8 rdi rsi rbp rdx rcx rbx rax]
+#   [vector] [error_code] [rip] [cs] [rflags] [rsp] [ss]
+
+.macro PUSH_ALL
+    push %r15
+    push %r14
+    push %r13
+    push %r12
+    push %r11
+    push %r10
+    push %r9
+    push %r8
+    push %rdi
+    push %rsi
+    push %rbp
+    push %rdx
+    push %rcx
+    push %rbx
+    push %rax
+.endm
+
+.macro POP_ALL
+    pop %rax
+    pop %rbx
+    pop %rcx
+    pop %rdx
+    pop %rbp
+    pop %rsi
+    pop %rdi
+    pop %r8
+    pop %r9
+    pop %r10
+    pop %r11
+    pop %r12
+    pop %r13
+    pop %r14
+    pop %r15
+.endm
 
 .global irq0_handler
 .extern timer_handler
 irq0_handler:
-    pusha
+    PUSH_ALL
     cld
     call timer_handler
-    popa
-    iret
+    POP_ALL
+    iretq
 
 .global irq1_handler
 .extern keyboard_handler
 irq1_handler:
-    pusha
+    PUSH_ALL
     cld
     call keyboard_handler
-    popa
-    iret
+    POP_ALL
+    iretq
 
 # ---------- CPU exception handlers (vectors 0-31) ----------
+# Vectors WITHOUT a hardware error code push a fake $0 first so the C frame
+# always has [vector][error_code]; vectors WITH one push only $vec (the CPU
+# already pushed the real error code above rip).
 
 .macro ISR_NOERR num
 .global isr\num
@@ -243,19 +284,17 @@ ISR_ERR   30
 ISR_NOERR 31
 
 isr_common:
-    pusha
+    PUSH_ALL
     cld
-    mov %esp, %eax
-    push %eax
+    mov %rsp, %rdi
     call exception_handler
-    add $4, %esp
-    popa
-    add $8, %esp
-    iret
+    POP_ALL
+    add $16, %rsp         # drop [vector][error_code]
+    iretq
 
 .section .data
 .global isr_stub_table
 isr_stub_table:
 .irp i,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-    .long isr\i
+    .quad isr\i
 .endr
