@@ -31,7 +31,7 @@ typedef struct {
     uint32_t alloc_calls, free_calls, failed_allocs, bad_frees;
 } pmm_stats_t;
 
-int      pmm_init(uint32_t magic, uint32_t mbi_addr);
+int      pmm_init(uint64_t magic, uint64_t mbi_addr);
 int      pmm_ready(void);
 
 void    *pmm_alloc(void);                         /* one page, or NULL            */
@@ -48,7 +48,7 @@ int      pmm_free_contiguous(void *first, size_t pages);
 
 /* Mark [base, base+len) as reserved (framebuffer, MMIO, ...).  Free pages in the
  * range are withdrawn; allocated pages are left alone but can no longer be freed. */
-void     pmm_reserve(uint32_t base, uint32_t len);
+void     pmm_reserve(uint64_t base, uint64_t len);
 
 uint32_t pmm_free_pages(void);
 uint32_t pmm_total_pages(void);                   /* one past highest usable page */
@@ -63,6 +63,6 @@ int      pmm_check(void);
 /* Copy of the firmware memory map, for the `memmap` command. */
 int      pmm_fw_region_count(void);
 int      pmm_fw_region(int i, uint64_t *base, uint64_t *len, uint32_t *type);
-void     pmm_kernel_range(uint32_t *start, uint32_t *end);
+void     pmm_kernel_range(uint64_t *start, uint64_t *end);
 
 #endif

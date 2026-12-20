@@ -41,7 +41,7 @@ static void print_kib(uint32_t bytes) { print_uint(bytes / 1024); OUT(" KiB"); }
 void cmd_mem(void) {
     pmm_stats_t p; pmm_get_stats(&p);
     heap_stats_t h; heap_get_stats(&h);
-    uint32_t ks, ke; pmm_kernel_range(&ks, &ke);
+    uint64_t ks, ke; pmm_kernel_range(&ks, &ke);
 
     OUT("Physical memory (4 KiB pages)\n");
     OUT("  usable RAM : "); print_kib(p.ram_pages * PAGE_SIZE);   OUT("\n");
@@ -100,7 +100,7 @@ static int  verify(const uint8_t *p, uint32_t n, uint8_t pat) { for (uint32_t i 
 
 static void test_pmm(void) {
     OUT("Page allocator\n");
-    uint32_t ks, ke; pmm_kernel_range(&ks, &ke);
+    uint64_t ks, ke; pmm_kernel_range(&ks, &ke);
     uint32_t free0 = pmm_free_pages();
     CHECK(pmm_check() == 0, "bitmaps consistent");
 
