@@ -6,13 +6,14 @@
  * anything we don't understand. */
 #include "multiboot.h"
 #include <stddef.h>
+#include <stdint.h>
 
 #define ALIGN8(x) (((x) + 7) & ~7ULL)
 
 /* Header of the whole structure: total_size u32, reserved u32, then tags. */
 int mb2_parse(uint64_t mbi, mb2_info_t *out)
 {
-    const uint8_t *base = (const uint8_t *)mbi;
+    const uint8_t *base = (const uint8_t *)(uintptr_t)mbi;
 
     *out = (mb2_info_t){0};
 
@@ -54,7 +55,8 @@ int mb2_parse(uint64_t mbi, mb2_info_t *out)
             break;
         }
         case MB2_TAG_MMAP: {
-            const mb2_mmap_tag_t *mm = (const mb2_mmap_tag_t *)t;
+            /* entry_size/version live after the {type,size} tag header */
+            const mb2_mmap_tag_t *mm = (const mb2_mmap_tag_t *)((const uint8_t *)t + 8);
             uint32_t esz = mm->entry_size;
             uint64_t body = off + 8;      /* tag header */
             uint32_t n = 0;
@@ -103,22 +105,22 @@ int mb2_parse(uint64_t mbi, mb2_info_t *out)
  * entry_size bytes apart.  Entry: u64 addr, u64 len, u32 type, u32 reserved. */
 static uint64_t mmap_entry(const mb2_info_t *mb2, uint32_t i)
 {
-    const uint8_t *tag = (const uint8_t *)mb2->mmap_addr;
+    const uint8_t *tag = (const uint8_t *)(uintptr_t)mb2->mmap_addr;
     uint64_t body = (uint64_t)(uintptr_t)tag + 8 + 8; /* tag hdr + hdr fields */
     return body + (uint64_t)i * mb2->mmap_entry_size;
 }
 
 uint64_t mb2_mmap_entry_addr(const mb2_info_t *mb2, uint32_t i)
 {
-    return *(const uint64_t *)mmap_entry(mb2, i);
+    return *(const uint64_t *)(uintptr_t)mmap_entry(mb2, i);
 }
 
 uint64_t mb2_mmap_entry_len(const mb2_info_t *mb2, uint32_t i)
 {
-    return *(const uint64_t *)(mmap_entry(mb2, i) + 8);
+    return *(const uint64_t *)(uintptr_t)(mmap_entry(mb2, i) + 8);
 }
 
 uint32_t mb2_mmap_entry_type(const mb2_info_t *mb2, uint32_t i)
 {
-    return *(const uint32_t *)(mmap_entry(mb2, i) + 16);
+    return *(const uint32_t *)(uintptr_t)(mmap_entry(mb2, i) + 16);
 }

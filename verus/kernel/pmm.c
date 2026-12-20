@@ -98,7 +98,7 @@ int pmm_init(uint64_t magic, uint64_t mbi_addr) {
     if (mb2.has_mmap) {
         /* MB2 mmap tag: {type,size} {entry_size,version} then entries of
          * entry_size bytes: u64 addr, u64 len, u32 type, u32 reserved. */
-        const uint8_t *tag = (const uint8_t *)mb2.mmap_addr;
+        const uint8_t *tag = (const uint8_t *)(uintptr_t)mb2.mmap_addr;
         uint64_t e = (uint64_t)(uintptr_t)tag + 16;   /* skip tag hdr + entry_size/version */
         uint64_t end = e + (uint64_t)mb2.mmap_count * mb2.mmap_entry_size;
 

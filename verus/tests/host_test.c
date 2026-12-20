@@ -32,12 +32,10 @@ static int failures, checks;
 static uint32_t rng_state = 0x1234ABCDu;
 static uint32_t rnd(void) { rng_state ^= rng_state << 13; rng_state ^= rng_state >> 17; rng_state ^= rng_state << 5; return rng_state; }
 
-/* ---- fake machine ------------------------------------------------------- */
+/* ---- fake machine: a hand-built Multiboot2 info structure ---------------- */
 #define RAM_BASE 0x00100000u
 #define RAM_LEN  0x04000000u                  /* 64 MiB */
 #define RAM_END  (RAM_BASE + RAM_LEN)
-#define MOD_START 0x02000000u
-#define MOD_END   0x02010000u                 /* 16 pages */
 #define HOLE_START 0x01000000u
 #define HOLE_END   0x01100000u                /* 256 pages, type 2 inside the RAM entry */
 #define ACPI_START 0x03F00000u
@@ -45,34 +43,70 @@ static uint32_t rnd(void) { rng_state ^= rng_state << 13; rng_state ^= rng_state
 #define FB_START   0x02800000u
 #define FB_BYTES   0x00010000u                /* 16 pages (pitch 8192 x height 8) */
 
-static struct { multiboot_mmap_entry_t e[5]; } __attribute__((packed)) fake_map;
-static multiboot_module_t fake_mod;
-static multiboot_info_t fake_mbi;
+#define CL_STR "verus test"
+#define CL_STR_LEN 11                         /* includes NUL */
+#define CL_TAG_SIZE 24u                        /* 8 + 16 (padded to a multiple of 8) */
+
+static struct {
+    uint32_t total_size, reserved;            /* structure header */
+    uint32_t cl_type, cl_size;                /* cmdline tag */
+    char     cl_str[16];
+    uint32_t mi_type, mi_size;                /* basic meminfo tag */
+    uint32_t mem_lower, mem_upper;
+    uint32_t mm_type, mm_size;                /* mmap tag */
+    uint32_t entry_size, entry_version;
+    struct { uint64_t addr, len; uint32_t type, res; } mm_ent[5];
+    uint32_t fb_tag_type, fb_tag_size;        /* framebuffer tag */
+    uint64_t fb_addr;
+    uint32_t fb_pitch, fb_width, fb_height;
+    uint8_t  fb_bpp, fb_fbtype;
+    uint16_t fb_pad1;
+    uint32_t end_type, end_size;              /* end tag */
+} __attribute__((packed)) fake_mb2;
 
 static void build_machine(void) {
     long p = sys6(192, RAM_BASE, RAM_LEN, 3, 0x22 | 0x100000, -1, 0);      /* mmap2, MAP_FIXED_NOREPLACE */
     if (p != (long)RAM_BASE) { out("cannot map fake RAM\n"); sys_exit(2); }
-    struct { uint64_t b, l; uint32_t t; } m[5] = {
-        { 0x0,        0x9FC00,           MB_MEM_AVAILABLE },
-        { 0x9FC00,    0x60400,           MB_MEM_RESERVED  },
-        { RAM_BASE,   RAM_LEN,           MB_MEM_AVAILABLE },
-        { HOLE_START, HOLE_END - HOLE_START, MB_MEM_RESERVED },
-        { ACPI_START, ACPI_END - ACPI_START, MB_MEM_ACPI_RECLAIMABLE },
+
+    static const struct { uint64_t b, l; uint32_t t; } m[5] = {
+        { 0x0,        0x9FC00,           MB2_MMAP_AVAIL },
+        { 0x9FC00,    0x60400,           MB2_MMAP_RESERVED },
+        { RAM_BASE,   RAM_LEN,           MB2_MMAP_AVAIL },
+        { HOLE_START, HOLE_END - HOLE_START, MB2_MMAP_RESERVED },
+        { ACPI_START, ACPI_END - ACPI_START, MB2_MMAP_ACPI_RECLAIM },
     };
-    for (int i = 0; i < 5; i++) { fake_map.e[i].size = 20; fake_map.e[i].base = m[i].b; fake_map.e[i].len = m[i].l; fake_map.e[i].type = m[i].t; }
-    fake_mod.mod_start = MOD_START; fake_mod.mod_end = MOD_END; fake_mod.string = (uint32_t)"test module"; fake_mod.reserved = 0;
-    fake_mbi.flags = MB_INFO_MEMORY | MB_INFO_MMAP | MB_INFO_MODS | MB_INFO_FRAMEBUFFER;
-    fake_mbi.mem_lower = 639; fake_mbi.mem_upper = RAM_LEN / 1024;
-    fake_mbi.mmap_addr = (uint32_t)&fake_map; fake_mbi.mmap_length = sizeof(fake_map);
-    fake_mbi.mods_count = 1; fake_mbi.mods_addr = (uint32_t)&fake_mod;
-    fake_mbi.fb_addr = FB_START; fake_mbi.fb_pitch = 8192; fake_mbi.fb_height = 8;
+    for (int i = 0; i < 5; i++) {
+        fake_mb2.mm_ent[i].addr = m[i].b;
+        fake_mb2.mm_ent[i].len  = m[i].l;
+        fake_mb2.mm_ent[i].type = m[i].t;
+        fake_mb2.mm_ent[i].res  = 0;
+    }
+
+    fake_mb2.cl_type = MB2_TAG_CMDLINE;   fake_mb2.cl_size = CL_TAG_SIZE;
+    __builtin_memcpy(fake_mb2.cl_str, CL_STR, CL_STR_LEN);
+    for (int i = CL_STR_LEN; i < 16; i++) fake_mb2.cl_str[i] = 0;
+
+    fake_mb2.mi_type = MB2_TAG_MEMINFO;   fake_mb2.mi_size = 16;
+    fake_mb2.mem_lower = 639;             fake_mb2.mem_upper = RAM_LEN / 1024;
+
+    fake_mb2.mm_type = MB2_TAG_MMAP;      fake_mb2.mm_size = 8 + 8 + 5 * 24;
+    fake_mb2.entry_size = 24;             fake_mb2.entry_version = 0;
+
+    fake_mb2.fb_tag_type = MB2_TAG_FRAMEBUFFER; fake_mb2.fb_tag_size = 32;
+    fake_mb2.fb_addr = FB_START; fake_mb2.fb_pitch = 8192;
+    fake_mb2.fb_width = 1024;    fake_mb2.fb_height = 8;
+    fake_mb2.fb_bpp = 32;        fake_mb2.fb_fbtype = 1; fake_mb2.fb_pad1 = 0;
+
+    fake_mb2.end_type = MB2_TAG_END;      fake_mb2.end_size = 8;
+
+    fake_mb2.total_size = 8 + CL_TAG_SIZE + 16 + fake_mb2.mm_size + 32 + 8;
+    fake_mb2.reserved = 0;
 }
 
 static int forbidden(uint32_t a) {            /* addresses the allocator must never hand out */
     extern uint8_t _kernel_start[], _kernel_end[];
     if (a < 0x100000u || a >= RAM_END) return 1;
     if (a >= (uint32_t)_kernel_start && a < (uint32_t)_kernel_end) return 1;
-    if (a >= MOD_START && a < MOD_END) return 1;
     if (a >= HOLE_START && a < HOLE_END) return 1;
     if (a >= ACPI_START && a < ACPI_END) return 1;
     if (a >= FB_START && a < FB_START + FB_BYTES) return 1;
@@ -88,11 +122,11 @@ static uint32_t expected_free;
 
 static void test_pmm(void) {
     out("PMM\n");
-    CHECK(pmm_init(0x12345678u, (uint32_t)&fake_mbi) == PMM_ERR_MAGIC, "rejects a wrong Multiboot magic");
+    CHECK(pmm_init(0x12345678u, (uint64_t)(uintptr_t)&fake_mb2) == PMM_ERR_MAGIC, "rejects a wrong Multiboot magic");
     CHECK(pmm_alloc() == NULL, "no allocation before a successful init");
-    CHECK(pmm_init(MULTIBOOT_BOOTLOADER_MAGIC, (uint32_t)&fake_mbi) == PMM_OK, "init succeeds");
+    CHECK(pmm_init(MB2_MAGIC, (uint64_t)(uintptr_t)&fake_mb2) == PMM_OK, "init succeeds");
 
-    expected_free = (RAM_LEN >> 12) - 16 /*kernel*/ - 16 /*module*/ - 256 /*hole*/ - 256 /*acpi*/ - 16 /*fb*/;
+    expected_free = (RAM_LEN >> 12) - 16 /*kernel*/ - 256 /*hole*/ - 256 /*acpi*/ - 16 /*fb*/;
     pmm_stats_t st; pmm_get_stats(&st);
     CHECK(st.free_pages == expected_free, "free page count matches the memory map");
     CHECK(st.managed_pages == expected_free, "managed == free right after init");
@@ -115,7 +149,7 @@ static void test_pmm(void) {
         n++;
     }
     CHECK(n == expected_free, "allocated exactly the number of free pages");
-    CHECK(ok_addr, "every page is aligned, inside RAM and outside kernel/module/hole/ACPI/framebuffer");
+    CHECK(ok_addr, "every page is aligned, inside RAM and outside kernel/hole/ACPI/framebuffer");
     CHECK(ok_dup, "no page handed out twice");
     CHECK(pmm_free_pages() == 0, "free count is 0 when exhausted");
     CHECK(pmm_check() == 0, "bitmaps consistent when exhausted");
@@ -356,6 +390,9 @@ static void test_heap(void) {
 }
 
 void _start(void) {
+    /* raw entry point: align the stack to 16 bytes (the ABI expects it, and
+     * -O2 code uses aligned SSE stores like movaps) */
+    __asm__ volatile ("andl $-16, %%esp" ::: "memory");
     build_machine();
     test_pmm();
     test_heap();

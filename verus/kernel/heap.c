@@ -7,7 +7,11 @@
 #include "panic.h"
 
 #define ALIGN            16u
+#if __SIZEOF_POINTER__ == 8
 #define HDR              48u        /* sizeof(block_t)=40 rounded up to ALIGN: payload stays 16-aligned */
+#else
+#define HDR              32u        /* 32-bit host build: sizeof(block_t)=32, no padding needed */
+#endif
 #define MIN_PAYLOAD      16u
 #define CANARY_BYTES     4u
 #define BLK_USED         0xA110CA7Eu
@@ -32,7 +36,11 @@ typedef struct block {
     uint32_t check;                 /* checksum of the fields above (not links)     */
 } block_t;
 
+#if __SIZEOF_POINTER__ == 8
 _Static_assert(sizeof(block_t) == 40, "block header layout changed: update HDR (must round up to ALIGN)");
+#else
+_Static_assert(sizeof(block_t) == 32, "block header layout changed (32-bit host build)");
+#endif
 
 static block_t *head;
 static struct { uint32_t base, pages; } regions[HEAP_MAX_REGIONS];

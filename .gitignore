@@ -6,3 +6,9 @@
 # editor and tooling
 compile_commands.json
 .cache/
+verus/verus.elf
+verus/verus.iso
+verus/isodir/boot/verus.elf
+verus/tests/host_test
+verus/tests/host_test_dbg
+a.out
