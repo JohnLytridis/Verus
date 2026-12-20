@@ -1,11 +1,17 @@
-CC = i386-elf-gcc
-AS = i386-elf-as
-LD = i386-elf-ld
+# Verus kernel -- 64-bit build (Multiboot2 ELF, x86-64 long mode).
+#
+# The host binutils target x86_64 directly, so plain as/ld work next to the
+# cross gcc; no separate cross-binutils package is required.
 
-CFLAGS  = -m32 -ffreestanding -fno-stack-protector -nostdlib -Wall -Wextra -MMD
-LDFLAGS = -m elf_i386 -T linker.ld -z max-page-size=0x1000
+CC  = x86_64-linux-gnu-gcc
+AS  = as
+LD  = ld
 
-OBJS = boot/boot.o kernel/kernel.o kernel/vga.o kernel/idt.o kernel/pic.o \
+CFLAGS  = -ffreestanding -mno-red-zone -mgeneral-regs-only -mcmodel=small \
+          -fno-pic -fno-pie -fno-stack-protector -nostdlib -O2 -Wall -Wextra -MMD
+LDFLAGS = -m elf_x86_64 -T linker.ld -z max-page-size=0x1000 -nostdlib
+
+OBJS = boot/boot.o kernel/serial.o kernel/kernel.o kernel/vga.o kernel/idt.o kernel/pic.o \
        kernel/keyboard.o kernel/shell.o kernel/pit.o kernel/mem.o \
        kernel/fb.o kernel/panic.o kernel/kstring.o \
        kernel/pmm.o kernel/heap.o kernel/memtest.o \
@@ -14,31 +20,31 @@ OBJS = boot/boot.o kernel/kernel.o kernel/vga.o kernel/idt.o kernel/pic.o \
 
 .PHONY: all run iso clean test
 
-all: verus.bin
+all: verus.elf
 
 boot/boot.o: boot/boot.s
-	$(AS) --32 boot/boot.s -o boot/boot.o
+	$(AS) --64 boot/boot.s -o boot/boot.o
 
 kernel/%.o: kernel/%.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-verus.bin: $(OBJS) linker.ld
-	$(LD) $(LDFLAGS) -o verus.bin $(OBJS)
+verus.elf: $(OBJS) linker.ld
+	$(LD) $(LDFLAGS) -o verus.elf $(OBJS)
 
 -include $(OBJS:.o=.d)
 
-run: verus.bin
-	qemu-system-i386 -kernel verus.bin -m 128 -display cocoa,zoom-to-fit=on
+run: iso
+	qemu-system-x86_64 -cdrom verus.iso -m 128 -serial stdio
 
-iso: verus.bin
-	cp verus.bin isodir/boot/verus.bin
+iso: verus.elf
+	cp verus.elf isodir/boot/verus.elf
 	grub-mkrescue -o verus.iso isodir
 
 # Unit tests for the page allocator and heap: runs the real pmm.c/heap.c as a
-# 32-bit Linux program (needs a Linux machine with gcc -m32; not for macOS).
+# host (64-bit) program.
 test:
 	sh tests/run.sh -O0
 	sh tests/run.sh -O2
 
 clean:
-	rm -f boot/*.o kernel/*.o kernel/*.d verus.bin verus.iso tests/host_test
+	rm -f boot/*.o kernel/*.o kernel/*.d verus.elf verus.iso tests/host_test

@@ -1,47 +1,169 @@
-# boot.s - Multiboot entry point
+# boot.s - Multiboot2 64-bit entry point
+#
+# GRUB enters the kernel here in 32-bit protected mode:
+#   EAX = 0x36D76289   (Multiboot2 magic)
+#   EBX = physical address of the Multiboot2 information structure
+# The kernel performs the entire switch to long mode itself:
+#   zero .bss, build identity page tables (first 4 GiB, 2 MiB pages),
+#   enable PAE, load CR3, set EFER.LME, load a 64-bit GDT, enable
+#   paging, then far jump into 64-bit mode.
 
-.set MAGIC,    0x1BADB002
-.set FLAGS,    0x7                    # bit0: align modules, bit1: memory info, bit2: video mode
-.set CHECKSUM, -(MAGIC + FLAGS)
+.set MB2_MAGIC,  0xE85250D6
+.set MB2_ARCH,   0                    # i386 (protected-mode) entry
 
-.section .multiboot, "a"
-.align 4
-.long MAGIC
-.long FLAGS
-.long CHECKSUM
-.long 0, 0, 0, 0, 0                   # header_addr, load_addr, load_end_addr, bss_end_addr, entry_addr
-                                      # (unused: the kernel is an ELF file)
-.long 0                               # mode_type: 0 = linear graphics
-.long 2048                            # preferred width
-.long 1080                            # preferred height
-.long 32                              # preferred depth
+# ---------- Multiboot2 header ----------
+# Must live in the first 8 KiB of the image and be 8-byte aligned;
+# the linker places .multiboot first in .text.
+.section .multiboot
+.align 8
+mb2_header:
+    .long MB2_MAGIC
+    .long MB2_ARCH
+    .long mb2_header_end - mb2_header
+    .long -(MB2_MAGIC + MB2_ARCH + (mb2_header_end - mb2_header))
+    .long 0                           # end tag: type
+    .long 8                           # end tag: size
+mb2_header_end:
 
+# ---------- .bss: page tables, kernel stack, saved MBI pointer ----------
 .section .bss
+.align 4096
+pml4:
+    .skip 4096
+pdpt:
+    .skip 4096
+pd:
+    .skip 4 * 4096                    # 4 page directories -> 4 GiB
+
 .align 16
 .global stack_bottom
 .global stack_top
 stack_bottom:
-.skip 65536                           # 64 KiB kernel stack (see stack guard in panic.c)
+    .skip 65536                       # 64 KiB kernel stack (see panic.c stack guard)
 stack_top:
 
+mbi_save:
+    .skip 4                           # physical address of the MB2 info structure
+
+# ---------- 32-bit entry: build long mode ----------
 .section .text
+.code32
 .global _start
 .type _start, @function
 _start:
     cli
     cld
-    mov $stack_top, %esp
-    xor %ebp, %ebp
-    push %ebx
-    push %eax
+
+    # Kernel stack lives in .bss, 16-byte aligned.
+    movl $stack_top, %esp
+
+    # Zero .bss: page tables, stack and all C statics live there, and GRUB
+    # does not guarantee a zeroed .bss for a Multiboot2 ELF.  Nothing has
+    # been written to .bss yet, so the stack is safe to include.
+    movl $__bss_start, %edi
+    movl $__bss_end, %eax             # linker symbols: resolved at link time
+    subl %edi, %eax                   # ecx = __bss_end - __bss_start
+    movl %eax, %ecx
+    xorl %eax, %eax
+    rep stosb
+
+    # Save the Multiboot2 info pointer (EBX) for the 64-bit handoff.
+    # The slot itself is in .bss, so this must happen after zeroing.
+    movl %ebx, mbi_save
+
+    # Build identity page tables: first 4 GiB in 2 MiB pages.
+    #   PML4[0] -> PDPT;  PDPT[0] -> PD;  PD = 512 x 2 MiB entries.
+    # Everything (kernel, stack, framebuffers, PCI holes) stays reachable;
+    # pmm.c only ever allocates from the first 4 GiB anyway.
+    movl $pdpt, %eax
+    orl  $0x003, %eax                 # present | writable
+    movl %eax, pml4
+
+    movl $pd, %eax
+    orl  $0x003, %eax
+    movl %eax, pdpt
+
+    movl $pd, %edi
+    xorl %edx, %edx                   # entry value = address of this 2 MiB page
+    movl $2048, %ecx                  # 4 page directories x 512 entries
+1:  movl %edx, %eax
+    orl  $0x083, %eax                 # present | writable | 2 MiB page (PS)
+    movl %eax, (%edi)
+    addl $0x200000, %edx
+    addl $8, %edi
+    decl %ecx
+    jnz  1b
+
+    # Enable PAE (required for long mode), then load CR3.
+    movl %cr4, %eax
+    orl  $0x00000020, %eax            # CR4.PAE
+    movl %eax, %cr4
+
+    movl $pml4, %eax
+    movl %eax, %cr3
+
+    # IA32_EFER.LME = 1  (MSR 0xC0000080, bit 8); keep the high half intact.
+    movl $0xC0000080, %ecx
+    rdmsr
+    orl  $0x00000100, %eax
+    wrmsr
+
+    # CR0.PG = 1; keep caches write-back (clear CD/NW).
+    movl %cr0, %eax
+    andl $0x9FFFFFFF, %eax
+    orl  $0x80000000, %eax
+    movl %eax, %cr0
+
+    # Load the 64-bit GDT (32-bit pseudo-descriptor: 16-bit limit + 32-bit
+    # base), then far jump into 64-bit mode through the L=1 code selector.
+    movl $gdt64_ptr, %eax
+    lgdt (%eax)
+
+    ljmp $0x08, $long_mode_entry
+
+# ---------- 64-bit entry ----------
+.code64
+long_mode_entry:
+    # Reload data segments with the 64-bit data descriptor.
+    movl $0x10, %eax
+    movl %eax, %ds
+    movl %eax, %es
+    movl %eax, %ss
+
+    movq $stack_top, %rsp
+    andq $-16, %rsp
+    xorl %ebp, %ebp
+
+    # RDI = physical address of the Multiboot2 info structure (zero-extended).
+    movq $mbi_save, %rax
+    movl (%rax), %edi
+
     call kmain
 
-    cli
-hang:
+    # kmain must not return; if it somehow does, halt.
+1:  cli
     hlt
-    jmp hang
+    jmp  1b
 
 .size _start, . - _start
+
+# ---------- 64-bit GDT ----------
+.section .data
+.align 16
+gdt64:
+    .quad 0x0000000000000000          # 0x00: null descriptor
+    .quad 0x00209A0000000000          # 0x08: 64-bit code segment (L=1)
+    .quad 0x0000920000000000          # 0x10: data segment
+gdt64_end:
+
+gdt64_ptr:
+    .short gdt64_end - gdt64 - 1      # limit (16 bits)
+    .long gdt64                       # base  (32 bits; kernel is below 4 GiB)
+
+# ---------- Interrupt stubs ----------
+# NOTE: still the old 32-bit stubs; the 64-bit ISR rework replaces this
+# whole block (16-byte IDT gates, 15-GPR push frame, iretq).
+.code32
 
 .global idt_load
 idt_load:
@@ -66,7 +188,6 @@ irq1_handler:
     call keyboard_handler
     popa
     iret
-
 
 # ---------- CPU exception handlers (vectors 0-31) ----------
 

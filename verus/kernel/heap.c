@@ -7,7 +7,7 @@
 #include "panic.h"
 
 #define ALIGN            16u
-#define HDR              32u                    /* sizeof(block_t) */
+#define HDR              48u        /* sizeof(block_t)=40 rounded up to ALIGN: payload stays 16-aligned */
 #define MIN_PAYLOAD      16u
 #define CANARY_BYTES     4u
 #define BLK_USED         0xA110CA7Eu
@@ -32,7 +32,7 @@ typedef struct block {
     uint32_t check;                 /* checksum of the fields above (not links)     */
 } block_t;
 
-_Static_assert(sizeof(block_t) == HDR, "block header must be 32 bytes");
+_Static_assert(sizeof(block_t) == 40, "block header layout changed: update HDR (must round up to ALIGN)");
 
 static block_t *head;
 static struct { uint32_t base, pages; } regions[HEAP_MAX_REGIONS];

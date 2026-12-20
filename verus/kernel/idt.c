@@ -83,7 +83,7 @@ void exception_handler(struct regs *r) {
     vga_print("   EDX: ");      print_hex(r->edx);
 
     if (r->int_no == 14) {
-        unsigned int cr2;
+        unsigned long cr2;
         asm volatile ("mov %%cr2, %0" : "=r"(cr2));
         vga_print("\nFaulting address (CR2): ");
         print_hex(cr2);
