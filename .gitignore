@@ -1,8 +1,12 @@
 # build output
 *.o
-*.bin
 *.d
-
+*.bin
+*.iso
+verus/tests/host_test
 # editor and tooling
 compile_commands.json
 .cache/
+# macOS
+# macOS
+.DS_Store
