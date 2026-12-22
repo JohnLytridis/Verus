@@ -66,12 +66,6 @@ static void reserve_bytes(uint64_t base, uint64_t len) {
     }
 }
 
-static void reserve_str(uint32_t addr) {          /* NUL-terminated string from the loader */
-    if (!addr) return;
-    const char *s = (const char *)addr;
-    reserve_bytes(addr, (uint64_t)strlen(s) + 1);
-}
-
 /* The two big bitmaps live in .bss; if the linker script is wrong and they are
  * not inside [_kernel_start,_kernel_end) the allocator would hand out its own
  * state.  Refuse to run in that case instead of corrupting memory. */
@@ -79,14 +73,14 @@ static int kernel_range_sane(void) {
 #ifdef VERUS_HOST_TEST
     return 1;
 #else
-    uint32_t ks = (uint32_t)_kernel_start, ke = (uint32_t)_kernel_end;
+    uint64_t ks = (uint64_t)(uintptr_t)_kernel_start, ke = (uint64_t)(uintptr_t)_kernel_end;
     if (ke <= ks) return 0;
-    uint32_t a = (uint32_t)used_map, b = (uint32_t)rsvd_map;
+    uint64_t a = (uint64_t)(uintptr_t)used_map, b = (uint64_t)(uintptr_t)rsvd_map;
     return a >= ks && a + sizeof(used_map) <= ke && b >= ks && b + sizeof(rsvd_map) <= ke;
 #endif
 }
 
-int pmm_init(uint32_t magic, uint32_t mbi_addr) {
+int pmm_init(uint64_t magic, uint64_t mbi_addr) {
     uint32_t f = irq_save();
     int rc = PMM_OK;
 
@@ -95,32 +89,44 @@ int pmm_init(uint32_t magic, uint32_t mbi_addr) {
     n_alloc = n_free = n_fail = n_badfree = 0;
     fw_count = 0; ready = 0;
 
-    if (magic != MULTIBOOT_BOOTLOADER_MAGIC || !mbi_addr) { rc = PMM_ERR_MAGIC; goto out; }
+    if (magic != MB2_MAGIC || !mbi_addr) { rc = PMM_ERR_MAGIC; goto out; }
     if (!kernel_range_sane())                              { rc = PMM_ERR_KERNEL; goto out; }
 
-    const multiboot_info_t *mbi = (const multiboot_info_t *)mbi_addr;
+    mb2_info_t mb2;
+    if (mb2_parse(mbi_addr, &mb2) != 0)                   { rc = PMM_ERR_MAGIC; goto out; }
 
-    if (mbi->flags & MB_INFO_MMAP) {
+    if (mb2.has_mmap) {
+        /* MB2 mmap tag: {type,size} {entry_size,version} then entries of
+         * entry_size bytes: u64 addr, u64 len, u32 type, u32 reserved. */
+        const uint8_t *tag = (const uint8_t *)(uintptr_t)mb2.mmap_addr;
+        uint64_t e = (uint64_t)(uintptr_t)tag + 16;   /* skip tag hdr + entry_size/version */
+        uint64_t end = e + (uint64_t)mb2.mmap_count * mb2.mmap_entry_size;
+
         /* pass 1: remember entries (for `memmap`) and add the usable ones */
-        uint32_t p = mbi->mmap_addr, end = p + mbi->mmap_length;
-        while (p + sizeof(multiboot_mmap_entry_t) <= end) {
-            const multiboot_mmap_entry_t *e = (const multiboot_mmap_entry_t *)p;
+        while (e + mb2.mmap_entry_size <= end) {
+            const uint8_t *ent = tag + (e - (uint64_t)(uintptr_t)tag);
+            uint64_t base = *(const uint64_t *)ent;
+            uint64_t len = *(const uint64_t *)(ent + 8);
+            uint32_t type = *(const uint32_t *)(ent + 16);
             if (fw_count < FW_MAX) {
-                fw[fw_count].base = e->base; fw[fw_count].len = e->len; fw[fw_count].type = e->type;
+                fw[fw_count].base = base; fw[fw_count].len = len; fw[fw_count].type = type;
                 fw_count++;
             }
-            if (e->type == MB_MEM_AVAILABLE) add_ram(e->base, e->len);
-            p += e->size + 4;
+            if (type == MB2_MMAP_AVAIL) add_ram(base, len);
+            e += mb2.mmap_entry_size;
         }
         /* pass 2: anything the firmware marks as NOT usable wins over an overlapping RAM entry */
-        p = mbi->mmap_addr;
-        while (p + sizeof(multiboot_mmap_entry_t) <= end) {
-            const multiboot_mmap_entry_t *e = (const multiboot_mmap_entry_t *)p;
-            if (e->type != MB_MEM_AVAILABLE) reserve_bytes(e->base, e->len);
-            p += e->size + 4;
+        e = (uint64_t)(uintptr_t)tag + 16;
+        while (e + mb2.mmap_entry_size <= end) {
+            const uint8_t *ent = tag + (e - (uint64_t)(uintptr_t)tag);
+            uint64_t base = *(const uint64_t *)ent;
+            uint64_t len = *(const uint64_t *)(ent + 8);
+            uint32_t type = *(const uint32_t *)(ent + 16);
+            if (type != MB2_MMAP_AVAIL) reserve_bytes(base, len);
+            e += mb2.mmap_entry_size;
         }
-    } else if (mbi->flags & MB_INFO_MEMORY) {
-        add_ram(LOW_RESERVE, (uint64_t)mbi->mem_upper * 1024);   /* contiguous RAM above 1 MiB */
+    } else if (mb2.has_meminfo) {
+        add_ram(LOW_RESERVE, (uint64_t)mb2.mem_upper_kib * 1024);   /* contiguous RAM above 1 MiB */
     } else {
         rc = PMM_ERR_NOMAP; goto out;
     }
@@ -129,31 +135,15 @@ int pmm_init(uint32_t magic, uint32_t mbi_addr) {
     reserve_bytes(0, LOW_RESERVE);
 
     /* the kernel image (text, data, bss, stack, and these bitmaps) */
-    reserve_bytes((uint32_t)_kernel_start, (uint32_t)_kernel_end - (uint32_t)_kernel_start);
+    reserve_bytes((uint64_t)(uintptr_t)_kernel_start,
+                  (uint64_t)(uintptr_t)_kernel_end - (uint64_t)(uintptr_t)_kernel_start);
 
-    /* everything the boot loader left for us to read */
-    reserve_bytes(mbi_addr, sizeof(multiboot_info_t));
-    if (mbi->flags & MB_INFO_MMAP)   reserve_bytes(mbi->mmap_addr, mbi->mmap_length);
-    if (mbi->flags & MB_INFO_CMDLINE) reserve_str(mbi->cmdline);
-    if (mbi->flags & MB_INFO_LOADER_NAME) reserve_str(mbi->boot_loader_name);
-    if ((mbi->flags & MB_INFO_MODS) && mbi->mods_count) {
-        const multiboot_module_t *m = (const multiboot_module_t *)mbi->mods_addr;
-        reserve_bytes(mbi->mods_addr, (uint64_t)mbi->mods_count * sizeof(multiboot_module_t));
-        for (uint32_t i = 0; i < mbi->mods_count; i++) {
-            if (m[i].mod_end > m[i].mod_start)
-                reserve_bytes(m[i].mod_start, (uint64_t)m[i].mod_end - m[i].mod_start);
-            reserve_str(m[i].string);
-        }
-    }
-    if (mbi->flags & MB_INFO_ELF_SHDR)                       /* section header table */
-        reserve_bytes(mbi->syms[2], (uint64_t)mbi->syms[0] * mbi->syms[1]);
-    if (mbi->flags & MB_INFO_DRIVES) reserve_bytes(mbi->drives_addr, mbi->drives_length);
-    if (mbi->flags & MB_INFO_VBE) {
-        reserve_bytes(mbi->vbe_control_info, 512);
-        reserve_bytes(mbi->vbe_mode_info, 256);
-    }
-    if ((mbi->flags & MB_INFO_FRAMEBUFFER) && mbi->fb_addr < 0x100000000ull)
-        reserve_bytes(mbi->fb_addr, (uint64_t)mbi->fb_pitch * mbi->fb_height);
+    /* everything the boot loader left for us to read: the whole MB2
+     * structure, its mmap tag, the cmdline string, the framebuffer. */
+    reserve_bytes(mbi_addr, mb2.total_size);
+    if (mb2.has_mmap)     reserve_bytes(mb2.mmap_addr, (uint64_t)mb2.mmap_count * mb2.mmap_entry_size + 16);
+    if (mb2.has_cmdline)  reserve_bytes(mb2.cmdline_addr, mb2.cmdline_len);
+    if (mb2.has_fb)       reserve_bytes(mb2.fb_addr, (uint64_t)mb2.fb_pitch * mb2.fb_height);
 
     hint = 0;
     ready = 1;
@@ -200,7 +190,7 @@ void *pmm_alloc_range(size_t pages, size_t align_pages, uint32_t min_addr, uint3
         free_cnt -= (uint32_t)pages;
         if (start == hint) hint = start + (uint32_t)pages;
         n_alloc++;
-        result = (void *)(start << PAGE_SHIFT);
+        result = (void *)(uintptr_t)(start << PAGE_SHIFT);
     } else {
         n_fail++;
     }
@@ -228,14 +218,14 @@ static int range_freeable(uint32_t first, uint32_t n) {
 }
 
 int pmm_free_contiguous(void *first_page, size_t pages) {
-    uint32_t addr = (uint32_t)first_page;
+    uint32_t addr = (uint32_t)(uintptr_t)first_page;
     uint32_t f = irq_save();
     int rc = -1;
     if (ready && pages <= MAX_PAGES && (addr & (PAGE_SIZE - 1)) == 0 && range_freeable(addr >> PAGE_SHIFT, (uint32_t)pages)) {
         uint32_t first = addr >> PAGE_SHIFT;
         for (uint32_t i = 0; i < pages; i++) {
 #if PMM_POISON
-            memset((void *)((first + i) << PAGE_SHIFT), 0xDD, PAGE_SIZE);
+            memset((void *)(uintptr_t)((first + i) << PAGE_SHIFT), 0xDD, PAGE_SIZE);
 #endif
             bit_clr(used_map, first + i);
         }
@@ -252,7 +242,7 @@ int pmm_free_contiguous(void *first_page, size_t pages) {
 
 int pmm_free(void *page) { return pmm_free_contiguous(page, 1); }
 
-void pmm_reserve(uint32_t base, uint32_t len) {
+void pmm_reserve(uint64_t base, uint64_t len) {
     if (!ready || len == 0) return;
     uint32_t f = irq_save();
     reserve_bytes(base, len);
@@ -312,7 +302,7 @@ int pmm_fw_region(int i, uint64_t *base, uint64_t *len, uint32_t *type) {
     return 0;
 }
 
-void pmm_kernel_range(uint32_t *start, uint32_t *end) {
-    *start = (uint32_t)_kernel_start;
-    *end   = (uint32_t)_kernel_end;
+void pmm_kernel_range(uint64_t *start, uint64_t *end) {
+    *start = (uint64_t)(uintptr_t)_kernel_start;
+    *end   = (uint64_t)(uintptr_t)_kernel_end;
 }

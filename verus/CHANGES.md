@@ -37,3 +37,40 @@ All five replaced by bitmaps from open-licensed typefaces. See `FONTS.md`.
 `make test` (Linux, `gcc -m32`) runs the real `pmm.c`/`heap.c` against a fake Multiboot
 memory map: 8,010 checks including 200,000 random heap operations, at -O0 and -O2.
 The full kernel was compiled and linked here, but **not booted** (no QEMU available).
+
+## 64-bit port (x86-64 long mode)
+
+The kernel now runs as a 64-bit Multiboot2 payload.
+
+- **Multiboot2**: new native tag walker (`kernel/multiboot.c`, `multiboot.h`). GRUB
+  hands over EAX=0x36D76289 and a pointer to a tag-based info structure; the parser
+  walks tags by `size` and understands cmdline, basic meminfo, mmap and framebuffer
+  tags. The legacy MB1 structs are gone.
+- **Memory manager**: `pmm.c`/`mem.c` consume the MB2 memory map (24-byte entries,
+  `entry_size` honoured), reserve the whole MB2 structure, kernel image, command
+  line and framebuffer, and refuse anything else. All addresses are 64-bit.
+- **Boot**: `boot.s` switches to long mode with a PAE page table that identity-maps
+  the first 4 GiB via 2 MiB pages (PDPT entries 0..3), loads a 64-bit GDT and IDT.
+- **Interrupts**: 16-byte IDT gates, full `regs` frame (r15..rax, vector, error code,
+  rip/cs/rflags/rsp/ss), exception handler prints the frame and CR2 on page faults;
+  ISR stubs push/pop all registers and `iretq`. Verified empirically: a deliberate
+  divide-by-zero reaches the handler and reports the faulting RIP.
+- **Framebuffer**: `fb_init()` takes the parsed MB2 framebuffer tag; falls back to
+  Bochs VBE/BGA when the loader offers no linear 32bpp framebuffer.
+- **Tests**: `tests/host_test.c` builds a fake MB2 tag blob (cmdline, meminfo,
+  5-entry mmap, framebuffer, end) instead of an MB1 struct; host tests stay 32-bit
+  (`gcc -m32`) and align the stack at the raw `_start` entry. 8,018 checks pass at
+  -O0 and -O2.
+- **Verified**: `make` (clean), `make iso`, QEMU boot reaches "boot sequence
+  complete, entering shell loop", `make test` green.
+
+## Adjustable screen size
+- New shell command `res`: `res` lists the sizes and shows the current one, `res <number>` picks
+  a preset, `res <width> <height>` sets a custom size (width a multiple of 8, at least 640x400).
+- Works when the display is the QEMU/Bochs (BGA) card, which is what Verus uses under QEMU and
+  most VMs. The text grid is recomputed and the screen is cleared on every change.
+- Sizes larger than the boot-time mode are refused (only that much video memory is reserved).
+  If the card rejects a size, the previous size is restored.
+- Where to tweak: `res_presets[]` (the list) and `RES_MIN_W`/`RES_MIN_H` in `kernel/fb.c`;
+  `bga_modes[]` (first entry = default and maximum size).
+

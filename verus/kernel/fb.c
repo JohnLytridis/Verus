@@ -12,6 +12,11 @@ static uint32_t pitch, fb_w, fb_h, cols, rows;
 static uint32_t cur_col, cur_row;
 static int fg = 7, bg = 0;
 
+/* Runtime resizing (BGA only): remembered when the card is programmed at boot. */
+static int      bga_active = 0;        // 1 once fb_init_bga() succeeded
+static uint32_t bga_vram = 0;          // video memory in bytes (0 = card did not report it)
+static uint32_t fb_reserved = 0;       // bytes reserved for the framebuffer at boot (the size cap)
+
 static const unsigned char (*current_font)[GLYPH_H] = mono_font;
 
 static const uint32_t palette[16] = {
@@ -78,6 +83,17 @@ static const struct { uint16_t w, h; } bga_modes[] = {
     { 2048, 1080 }, { 1920, 1080 }, { 1280, 720 }, { 1024, 768 }, { 800, 600 },
 };
 
+/* Program one BGA mode; returns 0 only if the card reports back the size we asked for. */
+static int bga_set_mode(uint32_t w, uint32_t h) {
+    bga_write(4, 0);                                   // disable while changing mode
+    bga_write(1, (uint16_t)w);
+    bga_write(2, (uint16_t)h);
+    bga_write(3, 32);
+    bga_write(6, (uint16_t)w);                         // virtual width
+    bga_write(4, 0x41);                                // enable + linear framebuffer
+    return (bga_read(1) == w && bga_read(2) == h) ? 0 : -1;
+}
+
 int fb_init_bga(void) {
     uint16_t id = bga_read(0);
     if (id < 0xB0C0 || id > 0xB0CF) return -1;        // no BGA card present
@@ -96,35 +112,87 @@ int fb_init_bga(void) {
     for (unsigned i = 0; i < sizeof(bga_modes) / sizeof(bga_modes[0]); i++) {
         uint32_t w = bga_modes[i].w, h = bga_modes[i].h;
         if (vram && w * h * 4 > vram) continue;        // would not fit in video memory
-        bga_write(4, 0);                               // disable while changing mode
-        bga_write(1, (uint16_t)w);
-        bga_write(2, (uint16_t)h);
-        bga_write(3, 32);
-        bga_write(6, (uint16_t)w);                     // virtual width
-        bga_write(4, 0x41);                            // enable + linear framebuffer
-        if (bga_read(1) != w || bga_read(2) != h) continue;   // card refused this mode
+        if (bga_set_mode(w, h) != 0) continue;         // card refused this mode
 
-        fb = (uint8_t *)base;
+        fb = (uint8_t *)(uintptr_t)base;
         pitch = w * 4;
         fb_w = w; fb_h = h;
         set_grid();
+        bga_active = 1;
+        bga_vram = vram;
+        fb_reserved = w * h * 4;                       // kernel.c reserves exactly this much
         return 0;
     }
     return -1;
 }
 
-int fb_init(mb_info_t *mbi) {
-    if (!(mbi->flags & (1 << 12)) || mbi->fb_type != 1 || mbi->fb_bpp != 32)
+int fb_init(const mb2_info_t *mb2) {
+    if (!mb2 || !mb2->has_fb || mb2->fb_type != 1 || mb2->fb_bpp != 32)
         return -1;
-    fb = (uint8_t *)(uint32_t)mbi->fb_addr;
-    pitch = mbi->fb_pitch; fb_w = mbi->fb_width; fb_h = mbi->fb_height;
+    fb = (uint8_t *)(uintptr_t)mb2->fb_addr;
+    pitch = mb2->fb_pitch; fb_w = mb2->fb_width; fb_h = mb2->fb_height;
     set_grid();
     return 0;
 }
 
 int fb_active(void) { return fb != 0; }
-uint32_t fb_base(void)  { return (uint32_t)fb; }
-uint32_t fb_bytes(void) { return fb ? pitch * fb_h : 0; }
+uint64_t fb_base(void)  { return (uint64_t)(uintptr_t)fb; }
+uint64_t fb_bytes(void) { return fb ? (uint64_t)pitch * fb_h : 0; }
+
+/* ---- adjustable window (screen) size ------------------------------------- */
+
+/* Sizes offered by the shell's `res` command, largest first. Add or remove rows freely;
+ * anything bigger than the boot-time mode (bga_modes[0] or the best the card allows) is
+ * refused because only that much video memory is reserved. */
+static const struct { uint16_t w, h; } res_presets[] = {
+    { 2048, 1080 }, { 1920, 1080 }, { 1600, 900 }, { 1280, 720 },
+    { 1024, 768 }, { 800, 600 }, { 640, 480 },
+};
+#define RES_MIN_W 640
+#define RES_MIN_H 400
+
+int fb_can_resize(void) { return fb && bga_active; }
+uint32_t fb_width(void)  { return fb_w; }
+uint32_t fb_height(void) { return fb_h; }
+uint32_t fb_text_cols(void) { return cols; }
+uint32_t fb_text_rows(void) { return rows; }
+
+int fb_mode_count(void) { return (int)(sizeof(res_presets) / sizeof(res_presets[0])); }
+
+int fb_mode_get(int i, uint32_t *w, uint32_t *h) {
+    if (i < 0 || i >= fb_mode_count()) return -1;
+    *w = res_presets[i].w; *h = res_presets[i].h;
+    return 0;
+}
+
+int fb_mode_fits(uint32_t w, uint32_t h) {
+    if (w < RES_MIN_W || h < RES_MIN_H || w > 8192 || h > 8192) return 0;
+    if (w % 8) return 0;                               // the card works in multiples of 8 pixels
+    uint64_t bytes = (uint64_t)w * h * 4;
+    if (bytes > fb_reserved) return 0;                 // only this much memory is reserved
+    if (bga_vram && bytes > bga_vram) return 0;
+    if (w / CELL_W < 20 || h / CELL_H < 4) return 0;   // need room for a usable text grid
+    return 1;
+}
+
+/* 0 = done (screen cleared), -1 = not resizable here, -2 = size not allowed,
+ * -3 = card refused it (previous size restored). */
+int fb_resize(uint32_t w, uint32_t h) {
+    if (!fb_can_resize()) return -1;
+    if (!fb_mode_fits(w, h)) return -2;
+    if (w == fb_w && h == fb_h) { fb_clear(); return 0; }
+
+    uint32_t old_w = fb_w, old_h = fb_h;
+    if (bga_set_mode(w, h) != 0) {
+        bga_set_mode(old_w, old_h);                    // put the old mode back
+        return -3;
+    }
+    pitch = w * 4;
+    fb_w = w; fb_h = h;
+    set_grid();
+    fb_clear();                                        // old contents do not fit the new grid
+    return 0;
+}
 
 static void draw_glyph(uint32_t col, uint32_t row, unsigned char c, int f, int b) {
     const unsigned char *g = current_font[c];

@@ -9,16 +9,24 @@
 #include "pmm.h"
 #include "heap.h"
 #include "panic.h"
+#include "multiboot.h"
+#include "serial.h"
 
-void kmain(unsigned int magic, unsigned int mbi) {
+void kmain(uint64_t magic, uint64_t mbi) {
+    serial_init();                            /* COM1: boot trace for QEMU */
+    serial_print("[verus] kmain entered (long mode)\n");
+
     stack_guard_init();                    /* canary at the bottom of the stack (checked by the timer) */
 
     mem_init(magic, mbi);                  /* basic Multiboot memory numbers for the `meminfo` command */
     int pmm_rc = pmm_init(magic, mbi);     /* page allocator: needs the Multiboot memory map */
+    serial_print(pmm_rc == PMM_OK ? "[verus] page allocator ready\n"
+                                  : "[verus] WARNING: page allocator init failed\n");
 
     /* Graphics first, so the framebuffer is known before the heap takes any memory:
      * use the mode GRUB set up if there is one, otherwise program the QEMU/Bochs card. */
-    if (magic != MULTIBOOT_BOOTLOADER_MAGIC || fb_init((mb_info_t *)mbi) != 0)
+    mb2_info_t mb2;
+    if (magic != MB2_MAGIC || mb2_parse(mbi, &mb2) != 0 || fb_init(&mb2) != 0)
         fb_init_bga();
     if (fb_active())
         pmm_reserve(fb_base(), fb_bytes());
@@ -35,6 +43,9 @@ void kmain(unsigned int magic, unsigned int mbi) {
     pit_init();
 
     shell_init();
+
+    serial_print("[verus] boot sequence complete, entering shell loop\n");
+
 
     /* The keyboard interrupt only queues keys; the shell runs here, in normal context. */
     for (;;) {

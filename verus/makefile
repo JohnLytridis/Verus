@@ -1,44 +1,71 @@
-CC = i386-elf-gcc
-AS = i386-elf-as
-LD = i386-elf-ld
+# Verus kernel -- 64-bit build (Multiboot2 ELF, x86-64 long mode).
+#
+# Toolchain: the makefile auto-detects the compiler.
+#
+#   1. Preferred: the OSDev cross-compiler `x86_64-elf-*` (gcc/as/ld).  It
+#      produces plain ELF output and is available on BOTH Linux and macOS,
+#      so the same makefile works everywhere:
+#        - macOS:  brew install x86_64-elf-gcc x86_64-elf-binutils grub xorriso qemu
+#        - Linux:  build from https://github.com/littlenine/x86_64-elf-toolchain
+#                  or use any OSDev x86_64-elf package for your distro.
+#
+#   2. Fallback: the host GNU toolchain (Linux: x86_64-linux-gnu-gcc with
+#      the system as/ld, which target x86_64 ELF directly).  This keeps
+#      `make` working on a stock Linux box with no extra installs.
+#
+# Override explicitly with:  make CC=... AS=... LD=...
 
-CFLAGS  = -m32 -ffreestanding -fno-stack-protector -nostdlib -Wall -Wextra -MMD
-LDFLAGS = -m elf_i386 -T linker.ld -z max-page-size=0x1000
+X86_64_ELF := $(shell command -v x86_64-elf-gcc >/dev/null 2>&1 && echo 1)
 
-OBJS = boot/boot.o kernel/kernel.o kernel/vga.o kernel/idt.o kernel/pic.o \
+ifeq ($(X86_64_ELF),1)
+  CC := x86_64-elf-gcc
+  AS := x86_64-elf-as
+  LD := x86_64-elf-ld
+else
+  CC := x86_64-linux-gnu-gcc
+  AS := as
+  LD := ld
+endif
+
+CFLAGS  = -ffreestanding -mno-red-zone -mgeneral-regs-only -mcmodel=small \
+          -fno-pic -fno-pie -fno-stack-protector -nostdlib -O2 -Wall -Wextra -MMD
+LDFLAGS = -m elf_x86_64 -T linker.ld -z max-page-size=0x1000 -nostdlib
+
+OBJS = boot/boot.o kernel/serial.o kernel/kernel.o kernel/vga.o kernel/idt.o kernel/pic.o \
        kernel/keyboard.o kernel/shell.o kernel/pit.o kernel/mem.o \
-       kernel/fb.o kernel/panic.o kernel/kstring.o \
+       kernel/fb.o kernel/panic.o kernel/kstring.o kernel/multiboot.o \
        kernel/pmm.o kernel/heap.o kernel/memtest.o \
        kernel/mono_font.o kernel/italic_font.o kernel/typewriter_font.o \
        kernel/chancery_font.o kernel/heavy_font.o
 
 .PHONY: all run iso clean test
 
-all: verus.bin
+all: verus.elf
 
 boot/boot.o: boot/boot.s
-	$(AS) --32 boot/boot.s -o boot/boot.o
+	$(AS) --64 boot/boot.s -o boot/boot.o
 
 kernel/%.o: kernel/%.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-verus.bin: $(OBJS) linker.ld
-	$(LD) $(LDFLAGS) -o verus.bin $(OBJS)
+verus.elf: $(OBJS) linker.ld
+	$(LD) $(LDFLAGS) -o verus.elf $(OBJS)
 
 -include $(OBJS:.o=.d)
 
-run: verus.bin
-	qemu-system-i386 -kernel verus.bin -m 128 -display cocoa,zoom-to-fit=on
+run: iso
+	qemu-system-x86_64 -cdrom verus.iso -m 128 -serial stdio
 
-iso: verus.bin
-	cp verus.bin isodir/boot/verus.bin
+iso: verus.elf
+	cp verus.elf isodir/boot/verus.elf
 	grub-mkrescue -o verus.iso isodir
 
-# Unit tests for the page allocator and heap: runs the real pmm.c/heap.c as a
-# 32-bit Linux program (needs a Linux machine with gcc -m32; not for macOS).
+# Unit tests for the page allocator and heap: builds the real pmm.c/heap.c as
+# a 32-bit host program (gcc -m32, raw int 0x80 syscalls).  Linux only; on
+# macOS run them inside a Linux VM/container or skip them.
 test:
 	sh tests/run.sh -O0
 	sh tests/run.sh -O2
 
 clean:
-	rm -f boot/*.o kernel/*.o kernel/*.d verus.bin verus.iso tests/host_test
+	rm -f boot/*.o kernel/*.o kernel/*.d verus.elf verus.iso tests/host_test

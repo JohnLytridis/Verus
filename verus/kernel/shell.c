@@ -148,6 +148,88 @@ static void cmd_font(const char *arg) {
     vga_putchar('\n');
 }
 
+static void print_size(uint32_t w, uint32_t h) {
+    print_int((int)w);
+    vga_putchar('x');
+    print_int((int)h);
+}
+
+// res command: list screen sizes, or switch to one ("res 3" or "res 1600 900")
+static void cmd_res(const char *arg) {
+    if (!fb_active()) {
+        vga_print("Screen size needs graphics mode (boot from the GRUB ISO).\n");
+        return;
+    }
+    if (!fb_can_resize()) {
+        vga_print("This display is fixed by the bootloader and cannot be resized.\n");
+        return;
+    }
+
+    if (*arg == '\0') {                           // "res" alone: show the list
+        vga_print("Current: ");
+        print_size(fb_width(), fb_height());
+        vga_print(" (");
+        print_int((int)fb_text_cols());
+        vga_print(" x ");
+        print_int((int)fb_text_rows());
+        vga_print(" text)\n");
+        for (int i = 0; i < fb_mode_count(); i++) {
+            uint32_t w, h;
+            fb_mode_get(i, &w, &h);
+            vga_print(" ");
+            print_int(i + 1);
+            vga_print(". ");
+            print_size(w, h);
+            if (w == fb_width() && h == fb_height()) vga_print("  (current)");
+            else if (!fb_mode_fits(w, h))            vga_print("  (not available)");
+            vga_putchar('\n');
+        }
+        vga_print("Type 'res <number>' or 'res <width> <height>'.\n");
+        return;
+    }
+
+    uint32_t nums[2] = {0, 0};                    // one or two plain numbers
+    int count = 0;
+    const char *p = arg;
+    while (*p) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        if (count == 2) { count = 3; break; }
+        if (*p < '0' || *p > '9') { count = 3; break; }
+        uint32_t n = 0;
+        while (*p >= '0' && *p <= '9') {
+            if (n < 100000) n = n * 10 + (uint32_t)(*p - '0');
+            p++;
+        }
+        if (*p && *p != ' ') { count = 3; break; }
+        nums[count++] = n;
+    }
+    if (count < 1 || count > 2) {
+        vga_print("Usage: res <number>  or  res <width> <height>\n");
+        return;
+    }
+
+    uint32_t w = nums[0], h = nums[1];
+    if (count == 1) {                             // "res 3": pick by number
+        if (fb_mode_get((int)w - 1, &w, &h) != 0) {
+            vga_print("No such size. Type 'res' to see the list.\n");
+            return;
+        }
+    }
+
+    int rc = fb_resize(w, h);
+    if (rc == -2) {
+        vga_print("That size is not available (multiple of 8 wide, at least 640x400,\n");
+        vga_print("and no larger than the boot size). Type 'res' to see the list.\n");
+    } else if (rc != 0) {
+        vga_print("The display refused that size; nothing was changed.\n");
+    } else {
+        vga_print("Screen size set to ");
+        print_size(fb_width(), fb_height());
+        vga_putchar('\n');
+    }
+}
+
 static void history_add(const char *line) {
     if (history_count > 0 && str_eq(history[history_count - 1], line)) {
         return;
@@ -210,7 +292,8 @@ static void run_command(void) {
     if (str_eq(input, "help")) {
         vga_print("Commands: help, clear, about, echo [text], invert, version, exit,\n");
         vga_print("          reboot, color <name>, banner, cpu, add <a> <b>,\n");
-        vga_print("          uptime, meminfo, font [number], credits,\n");
+        vga_print("          uptime, meminfo, font [number], fcredits,\n");
+        vga_print("          res [number | width height],\n");
         vga_print("          mem, memmap, memtest, heapcheck, leaks,\n");
     } else if (str_eq(input, "clear")) {
         vga_clear();
@@ -253,6 +336,12 @@ static void run_command(void) {
         const char *p = input + 5;
         while (*p == ' ') p++;
         cmd_font(p);
+    } else if (str_eq(input, "res")) {
+        cmd_res("");
+    } else if (starts_with(input, "res ")) {
+        const char *p = input + 4;
+        while (*p == ' ') p++;
+        cmd_res(p);
     } else if (starts_with(input, "add ")) {
         const char *p = input + 4;
         int a = parse_int(&p);
@@ -260,7 +349,7 @@ static void run_command(void) {
         print_int(a + b);
         vga_putchar('\n');
     } else if (str_eq(input, "version")) {
-        vga_print("Verus 0.2.7\n");
+        vga_print("Verus 0.2.8\n");
     } else if (str_eq(input, "exit")) {
         outw(0x604, 0x2000);
     } else if (str_eq(input, "reboot")) {
@@ -298,7 +387,7 @@ static void run_command(void) {
         cmd_heapcheck();
     } else if (str_eq(input, "leaks")) {
         cmd_leaks();
-    } else if (str_eq(input, "credits")) {
+    } else if (str_eq(input, "fcredits")) {
         vga_print("Fonts (bitmaps rendered from open-licensed typefaces):\n");
         vga_print(" Verus Mono       - Liberation Mono, SIL OFL 1.1\n");
         vga_print(" Verus Italic     - Lora Italic, SIL OFL 1.1\n");

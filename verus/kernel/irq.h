@@ -12,9 +12,9 @@ static inline uint32_t irq_save(void) { return 0; }
 static inline void irq_restore(uint32_t flags) { (void)flags; }
 #else
 static inline uint32_t irq_save(void) {
-    uint32_t flags;
-    __asm__ volatile ("pushf; pop %0; cli" : "=r"(flags) : : "memory");
-    return flags;
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return (uint32_t)flags;
 }
 static inline void irq_restore(uint32_t flags) {
     if (flags & 0x200u) __asm__ volatile ("sti" : : : "memory");

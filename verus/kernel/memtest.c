@@ -41,7 +41,7 @@ static void print_kib(uint32_t bytes) { print_uint(bytes / 1024); OUT(" KiB"); }
 void cmd_mem(void) {
     pmm_stats_t p; pmm_get_stats(&p);
     heap_stats_t h; heap_get_stats(&h);
-    uint32_t ks, ke; pmm_kernel_range(&ks, &ke);
+    uint64_t ks, ke; pmm_kernel_range(&ks, &ke);
 
     OUT("Physical memory (4 KiB pages)\n");
     OUT("  usable RAM : "); print_kib(p.ram_pages * PAGE_SIZE);   OUT("\n");
@@ -100,13 +100,13 @@ static int  verify(const uint8_t *p, uint32_t n, uint8_t pat) { for (uint32_t i 
 
 static void test_pmm(void) {
     OUT("Page allocator\n");
-    uint32_t ks, ke; pmm_kernel_range(&ks, &ke);
+    uint64_t ks, ke; pmm_kernel_range(&ks, &ke);
     uint32_t free0 = pmm_free_pages();
     CHECK(pmm_check() == 0, "bitmaps consistent");
 
     int good = 1, n = 0;
     for (; n < TEST_PAGES; n++) {
-        uint32_t a = (uint32_t)pmm_alloc();
+        uint32_t a = (uint32_t)(uintptr_t)pmm_alloc();
         if (!a) break;
         test_pages[n] = a;
         if ((a & (PAGE_SIZE - 1)) || a < 0x100000u || (a >= ks && a < ke) || pmm_is_reserved(a) || pmm_is_free(a)) good = 0;
@@ -116,12 +116,12 @@ static void test_pmm(void) {
     CHECK(good, "pages are aligned, above 1 MiB, outside the kernel, unique");
     CHECK(pmm_free_pages() == free0 - TEST_PAGES, "free count dropped by 1024");
     int intact = 1;
-    for (int i = 0; i < n; i++) { uint32_t *p = (uint32_t *)test_pages[i]; for (int k = 0; k < 1024; k++) p[k] = test_pages[i] ^ (uint32_t)k; }
-    for (int i = 0; i < n; i++) { uint32_t *p = (uint32_t *)test_pages[i]; for (int k = 0; k < 1024; k++) if (p[k] != (test_pages[i] ^ (uint32_t)k)) intact = 0; }
+    for (int i = 0; i < n; i++) { uint32_t *p = (uint32_t *)(uintptr_t)test_pages[i]; for (int k = 0; k < 1024; k++) p[k] = test_pages[i] ^ (uint32_t)k; }
+    for (int i = 0; i < n; i++) { uint32_t *p = (uint32_t *)(uintptr_t)test_pages[i]; for (int k = 0; k < 1024; k++) if (p[k] != (test_pages[i] ^ (uint32_t)k)) intact = 0; }
     CHECK(intact, "every page holds its own data");
-    for (int i = 0; i < n; i++) pmm_free((void *)test_pages[i]);
+    for (int i = 0; i < n; i++) pmm_free((void *)(uintptr_t)test_pages[i]);
     CHECK(pmm_free_pages() == free0, "all pages freed, count restored");
-    CHECK(((uint32_t *)test_pages[0])[5] == 0xDDDDDDDDu, "freed pages are poisoned with 0xDD");
+    CHECK(((uint32_t *)(uintptr_t)test_pages[0])[5] == 0xDDDDDDDDu, "freed pages are poisoned with 0xDD");
     CHECK(pmm_check() == 0, "bitmaps consistent after freeing");
 
     CHECK(pmm_free((void *)ks) == -1, "kernel page cannot be freed");
@@ -135,10 +135,10 @@ static void test_pmm(void) {
     CHECK(run != NULL, "16 contiguous pages");
     CHECK(pmm_free_contiguous(run, 16) == 0, "run freed");
     void *al = pmm_alloc_range(4, 64, 0, 0);
-    CHECK(al && ((uint32_t)al & (64 * PAGE_SIZE - 1)) == 0, "run aligned to 256 KiB");
+    CHECK(al && ((uint32_t)(uintptr_t)al & (64 * PAGE_SIZE - 1)) == 0, "run aligned to 256 KiB");
     pmm_free_contiguous(al, 4);
     void *dma = pmm_alloc_range(4, 1, 0, PMM_DMA_LIMIT);
-    CHECK(dma && (uint32_t)dma + 4 * PAGE_SIZE <= PMM_DMA_LIMIT, "DMA buffer below 16 MiB");
+    CHECK(dma && (uint32_t)(uintptr_t)dma + 4 * PAGE_SIZE <= PMM_DMA_LIMIT, "DMA buffer below 16 MiB");
     if (dma) pmm_free_contiguous(dma, 4);
     uint32_t *z = pmm_alloc_zeroed();
     int zero = z != NULL; for (int i = 0; z && i < 1024; i++) if (z[i]) zero = 0;
@@ -157,7 +157,7 @@ static void test_heap(void) {
 
     uint8_t *a = kmalloc(100), *b = kmalloc(5000), *c = kmalloc(32);
     CHECK(a && b && c, "three allocations succeed");
-    CHECK((((uint32_t)a | (uint32_t)b | (uint32_t)c) & 15) == 0, "16-byte aligned");
+    CHECK((((uint32_t)(uintptr_t)a | (uint32_t)(uintptr_t)b | (uint32_t)(uintptr_t)c) & 15) == 0, "16-byte aligned");
     fill(a, 100, 1); fill(b, 5000, 2); fill(c, 32, 3);
     CHECK(verify(a, 100, 1) && verify(b, 5000, 2) && verify(c, 32, 3), "blocks do not overlap");
     kfree(b);
@@ -184,7 +184,7 @@ static void test_heap(void) {
     int al_ok = 1;
     for (uint32_t al = 32; al <= 65536; al <<= 1) {
         uint8_t *p = kmemalign(al, 100);
-        if (!p || ((uint32_t)p & (al - 1))) al_ok = 0;
+        if (!p || ((uint32_t)(uintptr_t)p & (al - 1))) al_ok = 0;
         kfree(p);
     }
     CHECK(al_ok, "kmemalign 32 .. 64 KiB");
