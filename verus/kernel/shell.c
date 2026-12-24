@@ -4,6 +4,7 @@
 #include "vga.h"
 #include "io.h"
 #include "fb.h"
+#include "rtc.h"
 
 #define INPUT_MAX 128
 #define HISTORY_SIZE 16
@@ -57,6 +58,23 @@ static int str_eq(const char *a, const char *b) {
         b++;
     }
     return *a == *b;
+}
+
+/* Prints the hardware clock as YYYY-MM-DD HH:MM:SS. */
+static void print_date(void) {
+    rtc_time_t t;
+    if (rtc_read(&t) != 0) {
+        vga_print("Clock unavailable.\n");
+        return;
+    }
+    char s[] = "0000-00-00 00:00:00\n";
+    const int val[6] = { t.year, t.month, t.day, t.hour, t.minute, t.second };
+    const int end[6] = { 3, 6, 9, 12, 15, 18 };     /* last digit of each field */
+    const int len[6] = { 4, 2, 2, 2, 2, 2 };
+    for (int i = 0; i < 6; i++)
+        for (int d = 0, v = val[i]; d < len[i]; d++, v /= 10)
+            s[end[i] - d] = (char)('0' + v % 10);
+    vga_print(s);
 }
 
 static int starts_with(const char *s, const char *prefix) {
@@ -292,7 +310,7 @@ static void run_command(void) {
     if (str_eq(input, "help")) {
         vga_print("Commands: help, clear, about, echo [text], invert, version, exit,\n");
         vga_print("          reboot, color <name>, banner, cpu, add <a> <b>,\n");
-        vga_print("          uptime, meminfo, font [number], fcredits,\n");
+        vga_print("          uptime, date, meminfo, font [number], fcredits,\n");
         vga_print("          res [number | width height],\n");
         vga_print("          mem, memmap, memtest, heapcheck, leaks,\n");
     } else if (str_eq(input, "clear")) {
@@ -349,11 +367,13 @@ static void run_command(void) {
         print_int(a + b);
         vga_putchar('\n');
     } else if (str_eq(input, "version")) {
-        vga_print("Verus 0.2.8\n");
+        vga_print("Verus 0.2.9\n");
     } else if (str_eq(input, "exit")) {
         outw(0x604, 0x2000);
     } else if (str_eq(input, "reboot")) {
         outb(0x64, 0xFE);
+    } else if (str_eq(input, "date")) {
+        print_date();
     } else if (str_eq(input, "uptime")) {
         unsigned int s = pit_seconds();
         vga_print("Uptime: ");

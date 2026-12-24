@@ -34,7 +34,7 @@ LDFLAGS = -m elf_x86_64 -T linker.ld -z max-page-size=0x1000 -nostdlib
 OBJS = boot/boot.o kernel/serial.o kernel/kernel.o kernel/vga.o kernel/idt.o kernel/pic.o \
        kernel/keyboard.o kernel/shell.o kernel/pit.o kernel/mem.o \
        kernel/fb.o kernel/panic.o kernel/kstring.o kernel/multiboot.o \
-       kernel/pmm.o kernel/heap.o kernel/memtest.o \
+       kernel/pmm.o kernel/heap.o kernel/memtest.o kernel/rtc.o \
        kernel/mono_font.o kernel/italic_font.o kernel/typewriter_font.o \
        kernel/chancery_font.o kernel/heavy_font.o
 
@@ -54,7 +54,7 @@ verus.elf: $(OBJS) linker.ld
 -include $(OBJS:.o=.d)
 
 run: iso
-	qemu-system-x86_64 -cdrom verus.iso -m 128 -serial stdio
+	qemu-system-x86_64 -cdrom verus.iso -m 128 -serial stdio -rtc base=localtime
 
 iso: verus.elf
 	cp verus.elf isodir/boot/verus.elf

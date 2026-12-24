@@ -3,13 +3,22 @@
 extern const glyphs_t mono_font;   // generated file (makefont.py)
 extern const glyphs_t italic_font, typewriter_font, chancery_font, heavy_font;
 
-#define SCALE 3                    // 1 = tiny, 2 = normal, 3 = large, 4 = huge
-#define CELL_W (GLYPH_W * SCALE)
-#define CELL_H (GLYPH_H * SCALE)
+#define PIXELS_PER_SCALE 360       // screen height per text size step; raise for smaller text
+#define SCALE_MAX 6
+#define CELL_W (GLYPH_W * scale)
+#define CELL_H (GLYPH_H * scale)
 
 static uint8_t *fb;
 static uint32_t pitch, fb_w, fb_h, cols, rows;
 static uint32_t cur_col, cur_row;
+static uint32_t scale = 1;         // text size, chosen from the screen height
+static uint32_t bpx = 4;           // bytes per pixel: 4 (32-bit) or 3 (24-bit)
+
+static inline void put_pixel(uint8_t *line, uint32_t x, uint32_t color) {
+    if (bpx == 4) { ((uint32_t *)line)[x] = color; return; }
+    uint8_t *p = line + x * 3;
+    p[0] = (uint8_t)color; p[1] = (uint8_t)(color >> 8); p[2] = (uint8_t)(color >> 16);
+}
 static int fg = 7, bg = 0;
 
 /* Runtime resizing (BGA only): remembered when the card is programmed at boot. */
@@ -71,7 +80,15 @@ static uint32_t pci_read(uint32_t slot, uint32_t off) {
     return io_inl(0xCFC);
 }
 
+static uint32_t scale_for(uint32_t h) {
+    uint32_t s = h / PIXELS_PER_SCALE;
+    if (s < 1) s = 1;
+    if (s > SCALE_MAX) s = SCALE_MAX;
+    return s;
+}
+
 static void set_grid(void) {
+    scale = scale_for(fb_h);
     cols = fb_w / CELL_W;
     rows = fb_h / CELL_H;
     if (cols > MAX_COLS) cols = MAX_COLS;
@@ -127,8 +144,15 @@ int fb_init_bga(void) {
 }
 
 int fb_init(const mb2_info_t *mb2) {
-    if (!mb2 || !mb2->has_fb || mb2->fb_type != 1 || mb2->fb_bpp != 32)
+    if (!mb2 || !mb2->has_fb || mb2->fb_type != 1 || (mb2->fb_bpp != 32 && mb2->fb_bpp != 24))
         return -1;
+    /* boot.s only maps the first 4 GiB; touching anything above would crash. */
+    uint64_t bytes = (uint64_t)mb2->fb_pitch * mb2->fb_height;
+    if (mb2->fb_addr == 0 || mb2->fb_addr >= (1ull << 32) || bytes > (1ull << 32) - mb2->fb_addr)
+        return -1;
+    if (mb2->fb_width < GLYPH_W * 20 || mb2->fb_height < GLYPH_H * 4)
+        return -1;
+    bpx = mb2->fb_bpp / 8;
     fb = (uint8_t *)(uintptr_t)mb2->fb_addr;
     pitch = mb2->fb_pitch; fb_w = mb2->fb_width; fb_h = mb2->fb_height;
     set_grid();
@@ -171,7 +195,8 @@ int fb_mode_fits(uint32_t w, uint32_t h) {
     uint64_t bytes = (uint64_t)w * h * 4;
     if (bytes > fb_reserved) return 0;                 // only this much memory is reserved
     if (bga_vram && bytes > bga_vram) return 0;
-    if (w / CELL_W < 20 || h / CELL_H < 4) return 0;   // need room for a usable text grid
+    uint32_t s = scale_for(h);
+    if (w / (GLYPH_W * s) < 20 || h / (GLYPH_H * s) < 4) return 0;   // need room for a usable text grid
     return 1;
 }
 
@@ -197,13 +222,12 @@ int fb_resize(uint32_t w, uint32_t h) {
 static void draw_glyph(uint32_t col, uint32_t row, unsigned char c, int f, int b) {
     const unsigned char *g = current_font[c];
     for (int y = 0; y < GLYPH_H; y++) {
-        for (int sy = 0; sy < SCALE; sy++) {
-            uint32_t *line = (uint32_t *)(fb + (row * CELL_H + y * SCALE + sy) * pitch)
-                             + col * CELL_W;
+        for (int sy = 0; sy < (int)scale; sy++) {
+            uint8_t *line = fb + (row * CELL_H + y * scale + sy) * pitch;
             for (int x = 0; x < GLYPH_W; x++) {
                 uint32_t color = (g[y] & (0x80 >> x)) ? palette[f] : palette[b];
-                for (int sx = 0; sx < SCALE; sx++)
-                    line[x * SCALE + sx] = color;
+                for (int sx = 0; sx < (int)scale; sx++)
+                    put_pixel(line, col * CELL_W + x * scale + sx, color);
             }
         }
     }
@@ -211,8 +235,8 @@ static void draw_glyph(uint32_t col, uint32_t row, unsigned char c, int f, int b
 
 static void fill_rows(uint32_t y0, uint32_t y1, uint32_t color) {
     for (uint32_t y = y0; y < y1; y++) {
-        uint32_t *line = (uint32_t *)(fb + y * pitch);
-        for (uint32_t x = 0; x < fb_w; x++) line[x] = color;
+        uint8_t *line = fb + y * pitch;
+        for (uint32_t x = 0; x < fb_w; x++) put_pixel(line, x, color);
     }
 }
 
@@ -236,8 +260,9 @@ static void fb_scroll(void) {
     uint32_t used = rows * CELL_H;                     // height covered by text rows
     uint32_t *dst = (uint32_t *)fb;
     uint32_t *src = (uint32_t *)(fb + CELL_H * pitch);
-    uint32_t words = (used - CELL_H) * (pitch / 4);
-    for (uint32_t i = 0; i < words; i++) dst[i] = src[i];
+    uint32_t bytes = (used - CELL_H) * pitch;
+    for (uint32_t i = 0; i < bytes / 4; i++) dst[i] = src[i];
+    for (uint32_t i = bytes & ~3u; i < bytes; i++) fb[i] = fb[i + CELL_H * pitch];
     fill_rows(used - CELL_H, used, palette[bg]);
 
     for (uint32_t r = 0; r + 1 < rows; r++)

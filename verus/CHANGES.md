@@ -1,3 +1,11 @@
+# 0.2.9: real clock and screen support for real PCs
+- New `date` command (listed in `help`) reads the PC's hardware clock (`rtc.c`).
+- `make run` gives QEMU your local time.
+- `boot.s` asks GRUB for a framebuffer; `grub.cfg` loads the video modules.
+- `fb.c` draws in 24-bit or 32-bit colour and picks the text size from the screen height.
+- Framebuffers above 4 GiB or in other formats are rejected with a serial message.
+- The QEMU/Bochs card is still preferred when present, so `res` keeps working in QEMU.
+
 # What changed in this revision
 
 ## The bug behind "can't type after memtest"
