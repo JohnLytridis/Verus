@@ -5,6 +5,7 @@
 #include "io.h"
 #include "fb.h"
 #include "rtc.h"
+#include "../nema/nema.h"
 
 #define INPUT_MAX 128
 #define HISTORY_SIZE 16
@@ -112,6 +113,19 @@ static void print_int(int n) {
     if (n < 0) { vga_putchar('-'); n = -n; }
     while (n > 0) { buf[i++] = '0' + (n % 10); n /= 10; }
     while (i > 0) vga_putchar(buf[--i]);
+}
+
+static void print_nema(void) {
+    nema_state_t s = nema_state();
+    if (s == NEMA_UNMOUNTED || s == NEMA_DAMAGED) {
+        vga_print("Nema: not mounted.\n");
+        return;
+    }
+    vga_print("Nema 0.1: mounted. Free blocks: ");
+    print_int((int)nema_free_blocks());
+    vga_print(" of ");
+    print_int((int)NEMA_BLOCKS);
+    vga_print("\n");
 }
 
 static void print_cpu_vendor(void) {
@@ -310,7 +324,7 @@ static void run_command(void) {
     if (str_eq(input, "help")) {
         vga_print("Commands: help, clear, about, echo [text], invert, version, exit,\n");
         vga_print("          reboot, color <name>, banner, cpu, add <a> <b>,\n");
-        vga_print("          uptime, date, meminfo, font [number], fcredits,\n");
+        vga_print("          uptime, date, nema, meminfo, font [number], fcredits,\n");
         vga_print("          res [number | width height],\n");
         vga_print("          mem, memmap, memtest, heapcheck, leaks,\n");
     } else if (str_eq(input, "clear")) {
@@ -372,6 +386,8 @@ static void run_command(void) {
         outw(0x604, 0x2000);
     } else if (str_eq(input, "reboot")) {
         outb(0x64, 0xFE);
+    } else if (str_eq(input, "nema")) {
+        print_nema();
     } else if (str_eq(input, "date")) {
         print_date();
     } else if (str_eq(input, "uptime")) {

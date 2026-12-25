@@ -4,6 +4,8 @@
 *.bin
 *.iso
 verus/tests/host_test
+verus/tests/nema_host
+*.elf
 # editor and tooling
 compile_commands.json
 .cache/

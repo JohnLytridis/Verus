@@ -1,3 +1,5 @@
+#include "rtc.h"
+#include "../nema/nema.h"
 #include "vga.h"
 #include "idt.h"
 #include "pic.h"
@@ -49,6 +51,15 @@ void kmain(uint64_t magic, uint64_t mbi) {
     pic_remap();
     keyboard_init();
     pit_init();
+
+    /* Nema: a blank RAM disk is formatted on every boot. */
+    rtc_time_t t;
+    uint32_t now = 0;
+    if (rtc_read(&t) == 0)
+        now = nema_stamp(t.year, t.month, t.day, t.hour, t.minute, t.second);
+    nema_state_t fs = nema_mount(now);
+    serial_print(fs == NEMA_DAMAGED ? "[nema] ERROR: damaged, not mounted\n"
+                                    : "[nema] mounted\n");
 
     shell_init();
 
