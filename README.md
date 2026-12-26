@@ -20,7 +20,8 @@ A 64-bit (x86-64) kernel mainly written in C and Assembly.
 - v0.2.6 — More commands and bug fixes
 - v0.2.7 — Memory management, open fonts
 - v0.2.8 — 64-bit port, adjustable screen size
-
+- v0.2.9 — Screen fix for real PCs, license changed to PolyForm Noncommercial
+- 
 ## Goals
 
 - Hardware support
