@@ -121,11 +121,95 @@ static void print_nema(void) {
         vga_print("Nema: not mounted.\n");
         return;
     }
-    vga_print("Nema 0.1: mounted. Free blocks: ");
+    vga_print("Nema 0.2: mounted. Free blocks: ");
     print_int((int)nema_free_blocks());
     vga_print(" of ");
     print_int((int)NEMA_BLOCKS);
     vga_print("\n");
+}
+
+static uint32_t nema_now(void) {
+    rtc_time_t t;
+    if (rtc_read(&t) != 0) return 0;      /* no clock: leave the date empty */
+    return nema_stamp(t.year, t.month, t.day, t.hour, t.minute, t.second);
+}
+
+static void nema_report(int r) {
+    if (r >= 0) return;
+    vga_print(r == NEMA_ERR_STATE   ? "Nema: not mounted.\n" :
+              r == NEMA_ERR_NAME    ? "Nema: bad name (1-63 characters, no '/').\n" :
+              r == NEMA_ERR_EXISTS  ? "Nema: that file already exists.\n" :
+              r == NEMA_ERR_MISSING ? "Nema: no such file.\n" :
+              r == NEMA_ERR_FULL    ? "Nema: not enough space.\n" :
+                                      "Nema: disk error.\n");
+}
+
+/* Copies the first word, or "quoted words", into name; returns what follows. */
+static const char *take_name(const char *p, char *name) {
+    int n = 0;
+    while (*p == ' ') p++;
+    char stop = ' ';
+    if (*p == '"') { stop = '"'; p++; }
+    while (*p && *p != stop) {
+        if (n < (int)NEMA_NAME_MAX) name[n++] = *p;
+        p++;
+    }
+    if (stop == '"' && *p == '"') p++;
+    if (*p == ' ') p++;
+    name[n < (int)NEMA_NAME_MAX ? n : 0] = '\0';   /* too long: rejected */
+    if (n == (int)NEMA_NAME_MAX) name[0] = '\0';
+    return p;
+}
+
+static void cmd_ls(void) {
+    nema_entry_t e;
+    uint32_t pos = 0;
+    if (nema_state() == NEMA_UNMOUNTED || nema_state() == NEMA_DAMAGED) {
+        nema_report(NEMA_ERR_STATE);
+        return;
+    }
+    while (nema_list(&pos, &e)) {
+        vga_print(e.name);
+        vga_print("  (");
+        print_int((int)e.size);
+        vga_print(" bytes)\n");
+    }
+}
+
+/* Returns 1 if the input was a file command. */
+static int file_command(const char *line) {
+    char name[NEMA_NAME_MAX + 1];
+    if (str_eq(line, "ls")) {
+        cmd_ls();
+    } else if (starts_with(line, "touch ")) {
+        take_name(line + 6, name);
+        nema_report(nema_create(name, nema_now()));
+    } else if (starts_with(line, "rm ")) {
+        take_name(line + 3, name);
+        nema_report(nema_remove(name));
+    } else if (starts_with(line, "cat ")) {
+        char chunk[64];
+        uint32_t off = 0;
+        int n;
+        take_name(line + 4, name);
+        while ((n = nema_read(name, off, chunk, sizeof chunk)) > 0) {
+            for (int i = 0; i < n; i++) vga_putchar(chunk[i]);
+            off += (uint32_t)n;
+        }
+        nema_report(n);
+    } else if (starts_with(line, "write ") || starts_with(line, "append ")) {
+        int append = line[0] == 'a';
+        const char *text = take_name(line + (append ? 7 : 6), name);
+        char out[INPUT_MAX + 1];
+        uint32_t len = 0;
+        while (text[len]) { out[len] = text[len]; len++; }
+        out[len++] = '\n';
+        nema_report(append ? nema_append(name, out, len, nema_now())
+                           : nema_write(name, out, len, nema_now()));
+    } else {
+        return 0;
+    }
+    return 1;
 }
 
 static void print_cpu_vendor(void) {
@@ -321,12 +405,16 @@ static void run_command(void) {
         return;
     }
 
+    if (file_command(input)) return;
+
     if (str_eq(input, "help")) {
         vga_print("Commands: help, clear, about, echo [text], invert, version, exit,\n");
         vga_print("          reboot, color <name>, banner, cpu, add <a> <b>,\n");
         vga_print("          uptime, date, nema, meminfo, font [number], fcredits,\n");
         vga_print("          res [number | width height],\n");
         vga_print("          mem, memmap, memtest, heapcheck, leaks,\n");
+        vga_print("Files:    ls, touch <f>, cat <f>, write <f> <text>,\n");
+        vga_print("          append <f> <text>, rm <f>\n");
     } else if (str_eq(input, "clear")) {
         vga_clear();
     } else if (str_eq(input, "about")) {

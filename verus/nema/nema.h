@@ -1,4 +1,4 @@
-/* nema.h - the Nema filesystem. 0.1: format and mount. */
+/* nema.h - the Nema filesystem. 0.2: files in the root folder. */
 #ifndef NEMA_H
 #define NEMA_H
 #include <stdint.h>
@@ -54,5 +54,19 @@ int          nema_format(uint32_t now);       /* erases the disk; 0 on success *
 nema_state_t nema_mount(uint32_t now);
 nema_state_t nema_state(void);
 uint32_t     nema_free_blocks(void);          /* 0 unless mounted */
+
+/* Files (root folder only for now). Errors are negative. */
+enum { NEMA_ERR_STATE = -1, NEMA_ERR_NAME = -2, NEMA_ERR_EXISTS = -3,
+       NEMA_ERR_MISSING = -4, NEMA_ERR_FULL = -5, NEMA_ERR_IO = -6 };
+
+int nema_create(const char *name, uint32_t now);
+/* write replaces the contents, append adds to them; both create a missing file. */
+int nema_write(const char *name, const void *data, uint32_t len, uint32_t now);
+int nema_append(const char *name, const void *data, uint32_t len, uint32_t now);
+/* Returns the bytes copied, 0 at the end of the file. */
+int nema_read(const char *name, uint32_t offset, void *out, uint32_t len);
+int nema_remove(const char *name);
+/* Start with *pos = 0. Returns 1 and fills *out per file, 0 when done. */
+int nema_list(uint32_t *pos, nema_entry_t *out);
 
 #endif

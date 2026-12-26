@@ -95,6 +95,51 @@ static int contents_ok(void) {
     return root.type == NEMA_DIR && root.parent == 0;
 }
 
+static uint8_t map[NEMA_BLOCK_SIZE];      /* working copy of the bitmap */
+static uint8_t tab[NEMA_BLOCK_SIZE];      /* one block of the entry table */
+
+static int load_entry(uint32_t i, nema_entry_t *e) {
+    if (disk_read(NEMA_TABLE_BLOCK + i / NEMA_PER_BLOCK, tab)) return -1;
+    memcpy(e, tab + (i % NEMA_PER_BLOCK) * NEMA_ENTRY_SIZE, sizeof *e);
+    return 0;
+}
+
+static int save_entry(uint32_t i, const nema_entry_t *e) {
+    uint32_t block = NEMA_TABLE_BLOCK + i / NEMA_PER_BLOCK;
+    if (disk_read(block, tab)) return -1;
+    memcpy(tab + (i % NEMA_PER_BLOCK) * NEMA_ENTRY_SIZE, e, sizeof *e);
+    return disk_write(block, tab);
+}
+
+/* Boot check: the entry table is the truth. Rebuilding the bitmap from it frees
+ * blocks left over by an interrupted write. Bad or shared blocks mean damage. */
+static int rebuild_bitmap(void) {
+    memset(map, 0, sizeof map);
+    for (uint32_t b = 0; b < NEMA_DATA_BLOCK; b++) set_used(map, b);
+    set_used(map, NEMA_BACKUP_BLOCK);
+
+    for (uint32_t i = 1; i < NEMA_MAX_ENTRIES; i++) {
+        nema_entry_t e;
+        if (load_entry(i, &e)) return 0;
+        if (e.type == NEMA_FREE) continue;
+        if (e.type != NEMA_FILE || e.parent != 0 || e.name[NEMA_NAME_MAX - 1]) return 0;
+        uint64_t room = 0;
+        for (uint32_t x = 0; x < NEMA_EXTENTS; x++) {
+            uint32_t start = e.extent[x].start, count = e.extent[x].count;
+            if (count == 0) continue;
+            if (start < NEMA_DATA_BLOCK || start >= NEMA_BACKUP_BLOCK ||
+                count > NEMA_BACKUP_BLOCK - start) return 0;
+            for (uint32_t b = start; b < start + count; b++) {
+                if (is_used(map, b)) return 0;
+                set_used(map, b);
+            }
+            room += (uint64_t)count * NEMA_BLOCK_SIZE;
+        }
+        if (e.size > room) return 0;
+    }
+    return disk_write(NEMA_BITMAP_BLOCK, map) == 0;
+}
+
 nema_state_t nema_mount(uint32_t now) {
     int main_ok = super_valid(NEMA_SUPER_BLOCK);
     int back_ok = super_valid(NEMA_BACKUP_BLOCK);
@@ -103,7 +148,7 @@ nema_state_t nema_mount(uint32_t now) {
         if (disk_is_blank() && nema_format(now) == 0) return state = NEMA_FORMATTED;
         return state = NEMA_DAMAGED;
     }
-    if (!contents_ok()) return state = NEMA_DAMAGED;
+    if (!contents_ok() || !rebuild_bitmap()) return state = NEMA_DAMAGED;
 
     if (!main_ok || !back_ok) {
         if (write_super(main_ok ? NEMA_BACKUP_BLOCK : NEMA_SUPER_BLOCK))
@@ -121,4 +166,152 @@ uint32_t nema_free_blocks(void) {
     uint32_t n = 0;
     for (uint32_t b = 0; b < NEMA_BLOCKS; b++) n += !is_used(buf, b);
     return n;
+}
+
+/* ---- files ---- */
+
+static int mounted(void) { return state != NEMA_UNMOUNTED && state != NEMA_DAMAGED; }
+
+static int name_ok(const char *n) {
+    size_t len = strlen(n);
+    if (len == 0 || len >= NEMA_NAME_MAX) return 0;
+    if (!strcmp(n, ".") || !strcmp(n, "..")) return 0;
+    for (size_t i = 0; i < len; i++)
+        if (n[i] == '/') return 0;
+    return 1;
+}
+
+/* Returns the entry number, or a negative error. */
+static int find(const char *name, nema_entry_t *e) {
+    if (!mounted()) return NEMA_ERR_STATE;
+    if (!name_ok(name)) return NEMA_ERR_NAME;
+    for (uint32_t i = 1; i < NEMA_MAX_ENTRIES; i++) {
+        if (load_entry(i, e)) return NEMA_ERR_IO;
+        if (e->type == NEMA_FILE && !strcmp(e->name, name)) return (int)i;
+    }
+    return NEMA_ERR_MISSING;
+}
+
+int nema_create(const char *name, uint32_t now) {
+    nema_entry_t e;
+    int i = find(name, &e);
+    if (i >= 0) return NEMA_ERR_EXISTS;
+    if (i != NEMA_ERR_MISSING) return i;
+    for (uint32_t slot = 1; slot < NEMA_MAX_ENTRIES; slot++) {
+        if (load_entry(slot, &e)) return NEMA_ERR_IO;
+        if (e.type != NEMA_FREE) continue;
+        memset(&e, 0, sizeof e);
+        memcpy(e.name, name, strlen(name));
+        e.type = NEMA_FILE;
+        e.created = e.modified = now;
+        return save_entry(slot, &e) ? NEMA_ERR_IO : 0;
+    }
+    return NEMA_ERR_FULL;
+}
+
+/* Claims free blocks for e, using at most NEMA_EXTENTS pieces. */
+static int allocate(nema_entry_t *e, uint32_t blocks) {
+    uint32_t x = 0;
+    memset(e->extent, 0, sizeof e->extent);
+    if (disk_read(NEMA_BITMAP_BLOCK, map)) return NEMA_ERR_IO;
+    for (uint32_t b = NEMA_DATA_BLOCK; b < NEMA_BACKUP_BLOCK && blocks; b++) {
+        if (is_used(map, b)) continue;
+        if (e->extent[x].count && e->extent[x].start + e->extent[x].count != b) {
+            if (++x == NEMA_EXTENTS) return NEMA_ERR_FULL;
+        }
+        if (!e->extent[x].count) e->extent[x].start = b;
+        e->extent[x].count++;
+        set_used(map, b);
+        blocks--;
+    }
+    if (blocks) return NEMA_ERR_FULL;
+    return disk_write(NEMA_BITMAP_BLOCK, map) ? NEMA_ERR_IO : 0;
+}
+
+/* Disk block holding the n-th block of a file, or 0 if it has none. */
+static uint32_t file_block(const nema_entry_t *e, uint32_t n) {
+    for (uint32_t x = 0; x < NEMA_EXTENTS; x++) {
+        if (n < e->extent[x].count) return e->extent[x].start + n;
+        n -= e->extent[x].count;
+    }
+    return 0;
+}
+
+/* Copy-on-write: new blocks first, then the entry, then free the old blocks.
+ * Until the entry is saved, the old contents stay intact. */
+static int store(const char *name, const uint8_t *data, uint32_t len, int append, uint32_t now) {
+    nema_entry_t old, e;
+    int i = find(name, &old);
+    if (i == NEMA_ERR_MISSING) {
+        int r = nema_create(name, now);
+        if (r) return r;
+        i = find(name, &old);
+    }
+    if (i < 0) return i;
+
+    uint32_t keep = append ? old.size : 0;
+    if (len > NEMA_DISK_SIZE || keep > NEMA_DISK_SIZE - len) return NEMA_ERR_FULL;
+    uint32_t size = keep + len;
+
+    e = old;
+    int r = allocate(&e, (size + NEMA_BLOCK_SIZE - 1) / NEMA_BLOCK_SIZE);
+    if (r) return r;
+
+    for (uint32_t done = 0, n = 0; done < size; n++) {
+        memset(buf, 0, sizeof buf);
+        if (done < keep && disk_read(file_block(&old, n), buf)) return NEMA_ERR_IO;
+        uint32_t end = size - done < NEMA_BLOCK_SIZE ? size : done + NEMA_BLOCK_SIZE;
+        uint32_t from = done > keep ? done : keep;
+        if (from < end) memcpy(buf + (from - done), data + (from - keep), end - from);
+        if (disk_write(file_block(&e, n), buf)) return NEMA_ERR_IO;
+        done = end;
+    }
+
+    e.size = size;
+    e.modified = now;
+    if (save_entry((uint32_t)i, &e)) return NEMA_ERR_IO;
+    return rebuild_bitmap() ? 0 : NEMA_ERR_IO;
+}
+
+int nema_write(const char *name, const void *data, uint32_t len, uint32_t now) {
+    return store(name, data, len, 0, now);
+}
+
+int nema_append(const char *name, const void *data, uint32_t len, uint32_t now) {
+    return store(name, data, len, 1, now);
+}
+
+int nema_read(const char *name, uint32_t offset, void *out, uint32_t len) {
+    nema_entry_t e;
+    int i = find(name, &e);
+    if (i < 0) return i;
+    if (offset >= e.size) return 0;
+    if (len > e.size - offset) len = e.size - offset;
+    for (uint32_t done = 0; done < len; ) {
+        uint32_t pos = offset + done, in = pos % NEMA_BLOCK_SIZE;
+        uint32_t n = NEMA_BLOCK_SIZE - in;
+        if (n > len - done) n = len - done;
+        if (disk_read(file_block(&e, pos / NEMA_BLOCK_SIZE), buf)) return NEMA_ERR_IO;
+        memcpy((uint8_t *)out + done, buf + in, n);
+        done += n;
+    }
+    return (int)len;
+}
+
+int nema_remove(const char *name) {
+    nema_entry_t e;
+    int i = find(name, &e);
+    if (i < 0) return i;
+    memset(&e, 0, sizeof e);
+    if (save_entry((uint32_t)i, &e)) return NEMA_ERR_IO;
+    return rebuild_bitmap() ? 0 : NEMA_ERR_IO;
+}
+
+int nema_list(uint32_t *pos, nema_entry_t *out) {
+    if (!mounted()) return 0;
+    while (++*pos < NEMA_MAX_ENTRIES) {
+        if (load_entry(*pos, out)) return 0;
+        if (out->type == NEMA_FILE) return 1;
+    }
+    return 0;
 }

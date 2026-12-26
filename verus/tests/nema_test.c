@@ -39,6 +39,26 @@ int main(void) {
     memset(b, 0, sizeof b); disk_write(NEMA_BITMAP_BLOCK, b);
     CHECK(nema_mount(now) == NEMA_DAMAGED);           /* bad bitmap */
 
+    /* files */
+    static uint8_t big[10000], back[10000];
+    for (int i = 0; i < 10000; i++) big[i] = (uint8_t)(i % 251);
+    CHECK(nema_format(now) == 0);
+    CHECK(nema_create("a", now) == 0);
+    CHECK(nema_create("a", now) == NEMA_ERR_EXISTS);
+    CHECK(nema_create("x/y", now) == NEMA_ERR_NAME);
+    CHECK(nema_write("a", big, 5000, now) == 0);
+    CHECK(nema_append("a", big + 5000, 5000, now) == 0);
+    CHECK(nema_mount(now) == NEMA_OK);
+    CHECK(nema_read("a", 0, back, sizeof back) == 10000);
+    CHECK(memcmp(big, back, 10000) == 0);
+    CHECK(nema_free_blocks() == free_blocks - 3);
+    CHECK(nema_write("a", big, NEMA_DISK_SIZE, now) == NEMA_ERR_FULL);
+    CHECK(nema_read("a", 0, back, sizeof back) == 10000);   /* old data survives */
+    CHECK(nema_mount(now) == NEMA_OK);
+    CHECK(nema_remove("a") == 0);
+    CHECK(nema_read("a", 0, back, 1) == NEMA_ERR_MISSING);
+    CHECK(nema_free_blocks() == free_blocks);
+
     CHECK(disk_read(NEMA_BLOCKS, b) == -1);
     CHECK(disk_write(NEMA_BLOCKS, b) == -1);
 
