@@ -21,6 +21,15 @@ mb2_header:
     .long MB2_ARCH
     .long mb2_header_end - mb2_header
     .long -(MB2_MAGIC + MB2_ARCH + (mb2_header_end - mb2_header))
+    # Framebuffer request tag: ask GRUB for a graphics mode.
+    .align 8
+    .short 5                          # type: framebuffer
+    .short 1                          # flags: optional (boot even if unavailable)
+    .long 20                          # size of this tag
+    .long 0                           # width  (0 = no preference)
+    .long 0                           # height (0 = no preference)
+    .long 32                          # bits per pixel
+    .align 8
     .long 0                           # end tag: type
     .long 8                           # end tag: size
 mb2_header_end:

@@ -1,3 +1,11 @@
+# 0.2.9: real clock and screen support for real PCs
+- New `date` command (listed in `help`) reads the PC's hardware clock (`rtc.c`).
+- `make run` gives QEMU your local time.
+- `boot.s` asks GRUB for a framebuffer; `grub.cfg` loads the video modules.
+- `fb.c` draws in 24-bit or 32-bit colour and picks the text size from the screen height.
+- Framebuffers above 4 GiB or in other formats are rejected with a serial message.
+- The QEMU/Bochs card is still preferred when present, so `res` keeps working in QEMU.
+
 # What changed in this revision
 
 ## The bug behind "can't type after memtest"
@@ -63,3 +71,19 @@ The kernel now runs as a 64-bit Multiboot2 payload.
   -O0 and -O2.
 - **Verified**: `make` (clean), `make iso`, QEMU boot reaches "boot sequence
   complete, entering shell loop", `make test` green.
+
+## Adjustable screen size
+- New shell command `res`: `res` lists the sizes and shows the current one, `res <number>` picks
+  a preset, `res <width> <height>` sets a custom size (width a multiple of 8, at least 640x400).
+- Works when the display is the QEMU/Bochs (BGA) card, which is what Verus uses under QEMU and
+  most VMs. The text grid is recomputed and the screen is cleared on every change.
+- Sizes larger than the boot-time mode are refused (only that much video memory is reserved).
+  If the card rejects a size, the previous size is restored.
+- Where to tweak: `res_presets[]` (the list) and `RES_MIN_W`/`RES_MIN_H` in `kernel/fb.c`;
+  `bga_modes[]` (first entry = default and maximum size).
+
+
+## 0.3.0
+- Nema 0.2 files, plus `mv`, `cp`, `df` and the `edit` line editor.
+- Tab completes commands and file names.
+- Nema is a RAM disk: files are lost on reboot.

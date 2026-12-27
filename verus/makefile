@@ -28,17 +28,18 @@ else
 endif
 
 CFLAGS  = -ffreestanding -mno-red-zone -mgeneral-regs-only -mcmodel=small \
-          -fno-pic -fno-pie -fno-stack-protector -nostdlib -O2 -Wall -Wextra -MMD
+          -fno-pic -fno-pie -fno-stack-protector -nostdlib -O2 -Wall -Wextra -MMD -Ikernel
 LDFLAGS = -m elf_x86_64 -T linker.ld -z max-page-size=0x1000 -nostdlib
 
 OBJS = boot/boot.o kernel/serial.o kernel/kernel.o kernel/vga.o kernel/idt.o kernel/pic.o \
        kernel/keyboard.o kernel/shell.o kernel/pit.o kernel/mem.o \
        kernel/fb.o kernel/panic.o kernel/kstring.o kernel/multiboot.o \
-       kernel/pmm.o kernel/heap.o kernel/memtest.o \
+       kernel/pmm.o kernel/heap.o kernel/memtest.o kernel/rtc.o \
        kernel/mono_font.o kernel/italic_font.o kernel/typewriter_font.o \
-       kernel/chancery_font.o kernel/heavy_font.o
+       kernel/chancery_font.o kernel/heavy_font.o \
+       nema/nema.o nema/ramdisk.o
 
-.PHONY: all run iso clean test
+.PHONY: all run iso clean test nema-test
 
 all: verus.elf
 
@@ -48,13 +49,16 @@ boot/boot.o: boot/boot.s
 kernel/%.o: kernel/%.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
+nema/%.o: nema/%.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
 verus.elf: $(OBJS) linker.ld
 	$(LD) $(LDFLAGS) -o verus.elf $(OBJS)
 
 -include $(OBJS:.o=.d)
 
 run: iso
-	qemu-system-x86_64 -cdrom verus.iso -m 128 -serial stdio
+	qemu-system-x86_64 -cdrom verus.iso -m 128 -serial stdio -rtc base=localtime
 
 iso: verus.elf
 	cp verus.elf isodir/boot/verus.elf
@@ -67,5 +71,10 @@ test:
 	sh tests/run.sh -O0
 	sh tests/run.sh -O2
 
+# Nema tests run natively, on Linux or macOS.
+nema-test:
+	cc -Wall -Wextra -Ikernel tests/nema_test.c nema/nema.c nema/ramdisk.c -o tests/nema_host
+	./tests/nema_host
+
 clean:
-	rm -f boot/*.o kernel/*.o kernel/*.d verus.elf verus.iso tests/host_test
+	rm -f boot/*.o kernel/*.o kernel/*.d verus.elf verus.iso tests/host_test tests/nema_host nema/*.o nema/*.d

@@ -1,3 +1,5 @@
+#include "rtc.h"
+#include "../nema/nema.h"
 #include "vga.h"
 #include "idt.h"
 #include "pic.h"
@@ -23,11 +25,19 @@ void kmain(uint64_t magic, uint64_t mbi) {
     serial_print(pmm_rc == PMM_OK ? "[verus] page allocator ready\n"
                                   : "[verus] WARNING: page allocator init failed\n");
 
-    /* Graphics first, so the framebuffer is known before the heap takes any memory:
-     * use the mode GRUB set up if there is one, otherwise program the QEMU/Bochs card. */
+    /* Graphics first, so the framebuffer is known before the heap takes any memory.
+     * The QEMU/Bochs card is tried first (it supports `res`); real PCs don't have it,
+     * so they use the mode GRUB set up. */
     mb2_info_t mb2;
-    if (magic != MB2_MAGIC || mb2_parse(mbi, &mb2) != 0 || fb_init(&mb2) != 0)
-        fb_init_bga();
+    int parsed = (magic == MB2_MAGIC && mb2_parse(mbi, &mb2) == 0);
+    if (fb_init_bga() != 0 && (!parsed || fb_init(&mb2) != 0)) {
+        /* A graphics screen we can't draw on: VGA text would be invisible, so stop.
+         * Type 2 is VGA text mode, which vga.c handles. */
+        if (parsed && mb2.has_fb && mb2.fb_type != 2) {
+            serial_print("[verus] ERROR: unsupported framebuffer (need 24/32-bit RGB below 4 GiB). Halting.\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
     if (fb_active())
         pmm_reserve(fb_base(), fb_bytes());
 
@@ -41,6 +51,15 @@ void kmain(uint64_t magic, uint64_t mbi) {
     pic_remap();
     keyboard_init();
     pit_init();
+
+    /* Nema: a blank RAM disk is formatted on every boot. */
+    rtc_time_t t;
+    uint32_t now = 0;
+    if (rtc_read(&t) == 0)
+        now = nema_stamp(t.year, t.month, t.day, t.hour, t.minute, t.second);
+    nema_state_t fs = nema_mount(now);
+    serial_print(fs == NEMA_DAMAGED ? "[nema] ERROR: damaged, not mounted\n"
+                                    : "[nema] mounted\n");
 
     shell_init();
 

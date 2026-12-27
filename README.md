@@ -1,4 +1,3 @@
-[Uploading README.md…]()
 # VERUS — Unstable branch
 
 A 64-bit (x86-64) kernel mainly written in C and Assembly.
@@ -13,6 +12,9 @@ A 64-bit (x86-64) kernel mainly written in C and Assembly.
 - Memory management (page allocator and heap)
 - Adjustable screen size with the `res` command
 - Multiple fonts
+- Nema filesystem on a RAM disk (files are lost on reboot)
+- File commands: `ls`, `touch`, `cat`, `write`, `append`, `rm`, `mv`, `cp`, `edit`, `df`
+- Tab completion and command history
 - Serial console
 
 ## How this branch works
@@ -30,10 +32,11 @@ A 64-bit (x86-64) kernel mainly written in C and Assembly.
 - v0.2.7 — Memory management, open fonts
 - v0.2.8 — 64-bit port, adjustable screen size
 - v0.2.9 — Screen fix for real PCs, license changed to PolyForm Noncommercial
+- v0.3.0 — Nema files, text editor, tab completion
 
 ## Goals
 
-- Nema filesystem (in development on the `NEMA` branch)
+- Folders and saving to a real disk
 - Hardware support
 - Program execution
 - More operating-system functionality over time
