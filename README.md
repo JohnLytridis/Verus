@@ -1,6 +1,9 @@
-# VERUS
+[Uploading README.md…]()
+# VERUS — Unstable branch
 
 A 64-bit (x86-64) kernel mainly written in C and Assembly.
+
+> **Unstable:** newer versions and merges usually land here first. It may crash or fail to build. For the stable version, use `main`.
 
 ## Current Features
 
@@ -12,6 +15,12 @@ A 64-bit (x86-64) kernel mainly written in C and Assembly.
 - Multiple fonts
 - Serial console
 
+## How this branch works
+
+1. New versions and merges are added to `unstable`.
+2. They are built and tested.
+3. Once they work well, they are merged into `main`.
+
 ## Versions
 
 - v0.1 — Initial Kernel
@@ -21,9 +30,10 @@ A 64-bit (x86-64) kernel mainly written in C and Assembly.
 - v0.2.7 — Memory management, open fonts
 - v0.2.8 — 64-bit port, adjustable screen size
 - v0.2.9 — Screen fix for real PCs, license changed to PolyForm Noncommercial
-  
+
 ## Goals
 
+- Nema filesystem (in development on the `NEMA` branch)
 - Hardware support
 - Program execution
 - More operating-system functionality over time
@@ -33,8 +43,17 @@ A 64-bit (x86-64) kernel mainly written in C and Assembly.
 You need `x86_64-elf-gcc`, `x86_64-elf-binutils`, `grub-mkrescue`, `xorriso` and QEMU.
 
 ```bash
+git switch unstable
 cd verus
 make run
 ```
 
 To use another VM, run `make iso` and boot `verus.iso`.
+
+Found a bug? Open an issue and say that you were on `unstable`.
+
+## License
+
+Verus is licensed under [PolyForm Noncommercial 1.0.0](LICENSE).
+Releases published under GPL 2.0 remain available under GPL 2.0.
+The fonts have their own licenses (OFL-1.1 and GUST): see `verus/LICENSES/` and `verus/FONTS.md`.
